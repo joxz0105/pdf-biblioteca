@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
+import android.util.Log
 import app.pdfbiblioteca.viewer.RenderMath
 import app.pdfbiblioteca.viewer.SizedLruCache
 import kotlinx.coroutines.CancellationException
@@ -16,22 +17,26 @@ import java.io.File
 import java.io.FileOutputStream
 
 class ThumbnailStore(context: Context) {
-    private val dir = File(context.cacheDir, "thumbs").apply { mkdirs() }
+    private val dir = File(context.cacheDir, "thumbs")
     private val memory = SizedLruCache<String, Bitmap>(8L * 1024 * 1024) { it.allocationByteCount.toLong() }
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private val dispatcher = Dispatchers.IO.limitedParallelism(2)
 
     suspend fun load(doc: Document, widthPx: Int, onPageCount: suspend (Int) -> Unit): Bitmap? {
-        val key = "${doc.id}_${doc.modifiedAt}_$widthPx"
+        val key = "${doc.id}_${doc.modifiedAt}_${doc.sizeBytes}_$widthPx"
         memory.get(key)?.let { return it }
         val bitmap = withContext(dispatcher) {
             val file = File(dir, "$key.webp")
-            if (file.exists()) {
-                BitmapFactory.decodeFile(file.path)
+            val cached = if (file.exists()) {
+                BitmapFactory.decodeFile(file.path) ?: run {
+                    file.delete()
+                    null
+                }
             } else {
-                render(doc, widthPx, onPageCount)?.also { save(it, file) }
+                null
             }
+            cached ?: render(doc, widthPx, onPageCount)?.also { save(it, key) }
         }
         if (bitmap != null) memory.put(key, bitmap)
         return bitmap
@@ -56,15 +61,31 @@ class ThumbnailStore(context: Context) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            Log.w(TAG, "Thumbnail render failed for ${doc.path}", e)
             return null
         }
     }
 
-    private fun save(bitmap: Bitmap, file: File) {
-        runCatching {
-            val tmp = File(file.parentFile, file.name + ".tmp")
-            FileOutputStream(tmp).use { bitmap.compress(Bitmap.CompressFormat.WEBP_LOSSY, 80, it) }
-            tmp.renameTo(file)
+    private fun save(bitmap: Bitmap, key: String) {
+        var tmp: File? = null
+        try {
+            dir.mkdirs()
+            val t = File.createTempFile(key, ".tmp", dir)
+            tmp = t
+            val compressed = FileOutputStream(t).use {
+                bitmap.compress(Bitmap.CompressFormat.WEBP_LOSSY, 80, it)
+            }
+            if (compressed && t.renameTo(File(dir, "$key.webp"))) {
+                tmp = null
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Thumbnail save failed for $key", e)
+        } finally {
+            tmp?.delete()
         }
+    }
+
+    private companion object {
+        const val TAG = "ThumbnailStore"
     }
 }
