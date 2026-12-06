@@ -22,7 +22,10 @@ Spec: `docs/superpowers/specs/2026-12-06-pdf-biblioteca-design.md`
 - `minSdk = 33`, `compileSdk = 35`, `targetSdk = 35`, JVM target 17.
 - Versiones fijas, exactamente las de `gradle/libs.versions.toml` de la Tarea 1. No se actualizan.
 - **No hay Gradle wrapper** (no se commitea `gradlew` ni `gradle-wrapper.jar`). CI usa `gradle` instalado por `gradle/actions/setup-gradle@v4` con `gradle-version: 8.11.1`.
-- **No se compila en la PC.** Para verificar: `git push` y luego `gh run watch` (o `gh run view --log-failed` si falla). Si CI falla, se lee el log, se corrige y se vuelve a hacer push hasta que salga verde.
+- **Se compila en la PC** (GitHub Actions está bloqueado en esta cuenta por facturación). El SDK está en `D:\Android\sdk` y Gradle en `D:\Android\gradle-8.11.1`. Comando de verificación, desde Git Bash en la raíz del repo:
+  `ANDROID_HOME='D:\Android\sdk' GRADLE_USER_HOME='D:\Android\gradle-home' /d/Android/gradle-8.11.1/bin/gradle testDebugUnitTest assembleRelease --console=plain`
+  Si falla, se lee el error, se corrige y se repite hasta que salga verde. Después del commit se hace `git push` (como respaldo; el workflow de CI no corre). `local.properties`, `keystore/` y `keystore.properties` ya existen localmente y están en `.gitignore`.
+- Donde un paso del plan diga "Push y verificar/confirmar" con `gh run watch`, ejecuta en su lugar el comando de verificación local y luego `git push`.
 - Firma: el repositorio es **público**. La clave vive solo en los secretos de GitHub (`KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`). El paso "Preparar firma" del workflow crea `keystore/release.jks` y `keystore.properties` en CI; ambos están en `.gitignore`. **Nunca se commitea una clave ni una contraseña, y no se modifica el paso "Preparar firma".**
 - Textos de UI en español.
 - Material You: `dynamicLightColorScheme` / `dynamicDarkColorScheme` según el sistema.

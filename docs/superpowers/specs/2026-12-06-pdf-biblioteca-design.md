@@ -17,7 +17,7 @@ App Android para ver y organizar PDFs. Prioridades, en orden:
 
 | Tema | Decisión |
 |---|---|
-| Compilación | Sin herramientas en la PC del usuario. El código va a un repositorio privado de GitHub y **GitHub Actions** compila el APK, que se descarga desde la página del build. |
+| Compilación | **Local**, con el SDK mínimo de Android (sin Android Studio) en `D:\Android` y Gradle 8.11.1. El repositorio público de GitHub sirve de respaldo y tiene un workflow de Actions listo para cuando la cuenta deje de estar bloqueada por facturación. |
 | Plataforma | Nativa: **Kotlin + Jetpack Compose**, `minSdk 33` (Android 13), `targetSdk` y `compileSdk` 35. Las versiones de las herramientas están fijadas en un conjunto ya probado junto (AGP 8.7.3, Kotlin 2.1.0, Gradle 8.11.1); actualizarlas es una tarea aparte. |
 | Estilo | **Material You**: colores dinámicos y modo claro u oscuro según el sistema. |
 | Nombre | **PDF Biblioteca**. Paquete: `app.pdfbiblioteca`. |
