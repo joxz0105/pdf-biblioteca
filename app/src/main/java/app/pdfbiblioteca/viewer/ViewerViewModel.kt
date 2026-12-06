@@ -53,16 +53,20 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun open(uri: Uri) {
-        if (uri == currentUri) return
+        if (uri == currentUri && state.value !is ViewerState.Error) return
         closeCurrent()
         currentUri = uri
         _state.value = ViewerState.Loading
         openJob = viewModelScope.launch {
-            val result = withContext(NonCancellable) { PdfSession.open(getApplication(), uri) }
-            if (!isActive || currentUri != uri) {
-                (result as? OpenResult.Success)?.session?.close()
-                return@launch
-            }
+            val result = withContext(NonCancellable) {
+                val r = PdfSession.open(getApplication(), uri)
+                if (!this@launch.isActive || currentUri != uri) {
+                    (r as? OpenResult.Success)?.session?.close()
+                    null
+                } else {
+                    r
+                }
+            } ?: return@launch
             _state.value = when (result) {
                 is OpenResult.Success -> ViewerState.Ready(result.session)
                 is OpenResult.Failure -> ViewerState.Error(result.error)
@@ -82,7 +86,13 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
         cache.get(key)?.let { return it }
         val session = (state.value as? ViewerState.Ready)?.session ?: return null
         return try {
-            session.render(index, widthPx).also { cache.put(key, it) }
+            val bmp = session.render(index, widthPx)
+            if ((state.value as? ViewerState.Ready)?.session === session) {
+                cache.put(key, bmp)
+                bmp
+            } else {
+                null
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

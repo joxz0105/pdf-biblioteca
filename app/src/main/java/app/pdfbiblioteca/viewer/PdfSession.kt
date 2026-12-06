@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.withContext
@@ -14,6 +15,7 @@ import java.io.FileNotFoundException
 import java.io.IOException
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class OpenError { NotFound, PasswordProtected, Corrupt, Unknown }
 
@@ -44,13 +46,13 @@ class PdfSession private constructor(
     val pageCount: Int = renderer.pageCount
     private val sizes = arrayOfNulls<PageSize>(pageCount).also { it[0] = defaultPageSize }
 
-    @Volatile private var closed = false
+    private val closed = AtomicBoolean(false)
 
     /** Tamaño conocido de la página; si aún no se ha renderizado, el de la primera página. */
     fun knownPageSize(index: Int): PageSize = sizes[index] ?: defaultPageSize
 
     suspend fun render(index: Int, targetWidthPx: Int): Bitmap = withContext(dispatcher) {
-        check(!closed) { "Sesión cerrada" }
+        check(!closed.get()) { "Sesión cerrada" }
         renderer.openPage(index).use { page ->
             sizes[index] = PageSize(page.width, page.height)
             val rs = RenderMath.renderSize(page.width, page.height, targetWidthPx)
@@ -62,8 +64,7 @@ class PdfSession private constructor(
     }
 
     override fun close() {
-        if (closed) return
-        closed = true
+        if (!closed.compareAndSet(false, true)) return
         executor.execute {
             runCatching { renderer.close() }
             runCatching { fd.close() }
@@ -73,36 +74,44 @@ class PdfSession private constructor(
 
     companion object {
         suspend fun open(context: Context, uri: Uri): OpenResult = withContext(Dispatchers.IO) {
-            val executor = Executors.newSingleThreadExecutor { r -> Thread(r, "pdf-render") }
             val fd = try {
                 context.contentResolver.openFileDescriptor(uri, "r")
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: FileNotFoundException) {
                 null
             } catch (e: SecurityException) {
                 null
+            } catch (e: Exception) {
+                null
             }
             if (fd == null) {
-                executor.shutdown()
                 return@withContext OpenResult.Failure(OpenError.NotFound)
             }
+            val executor = Executors.newSingleThreadExecutor { r -> Thread(r, "pdf-render") }
             val result = withContext(executor.asCoroutineDispatcher()) {
+                var renderer: PdfRenderer? = null
                 try {
-                    val renderer = PdfRenderer(fd)
-                    if (renderer.pageCount == 0) {
-                        renderer.close()
-                        fd.close()
+                    val r = PdfRenderer(fd)
+                    renderer = r
+                    if (r.pageCount == 0) {
+                        runCatching { r.close() }
+                        runCatching { fd.close() }
                         OpenResult.Failure(OpenError.Corrupt)
                     } else {
-                        val first = renderer.openPage(0).use { PageSize(it.width, it.height) }
-                        OpenResult.Success(PdfSession(fd, renderer, executor, first))
+                        val first = r.openPage(0).use { PageSize(it.width, it.height) }
+                        OpenResult.Success(PdfSession(fd, r, executor, first))
                     }
                 } catch (e: SecurityException) {
+                    runCatching { renderer?.close() }
                     runCatching { fd.close() }
                     OpenResult.Failure(OpenError.PasswordProtected)
                 } catch (e: IOException) {
+                    runCatching { renderer?.close() }
                     runCatching { fd.close() }
                     OpenResult.Failure(OpenError.Corrupt)
                 } catch (e: Exception) {
+                    runCatching { renderer?.close() }
                     runCatching { fd.close() }
                     OpenResult.Failure(OpenError.Unknown)
                 }
