@@ -1,0 +1,79 @@
+package app.pdfbiblioteca.library
+
+import android.content.Context
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
+enum class SortOrder(val label: String) { Name("Nombre"), Date("Fecha"), Size("Tamaño") }
+
+class LibraryRepository(
+    private val context: Context,
+    db: LibraryDatabase,
+    private val prefs: LibraryPrefs,
+    private val scanner: MediaStoreScanner,
+    private val clock: () -> Long = System::currentTimeMillis,
+) {
+    private val dao = db.documents()
+    private val syncMutex = Mutex()
+    private val seenSince: Long = prefs.newTabSeenAt.let { if (it == 0L) Long.MAX_VALUE else it }
+
+    /** Compara MediaStore con el índice y aplica las diferencias. Seguro de llamar varias veces (se serializa). */
+    suspend fun sync() = syncMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val now = clock()
+            val existing = dao.all()
+            val plan = LibrarySync.plan(existing, scanner.scan(), now)
+            if (existing.isEmpty() && prefs.newTabSeenAt == 0L) prefs.newTabSeenAt = now
+            if (!plan.isEmpty) dao.applySync(plan)
+        }
+    }
+
+    /** Emite cada vez que MediaStore informa un cambio en archivos externos. */
+    fun changes(): Flow<Unit> = callbackFlow {
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                trySend(Unit)
+            }
+        }
+        context.contentResolver.registerContentObserver(
+            MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL), true, observer,
+        )
+        awaitClose { context.contentResolver.unregisterContentObserver(observer) }
+    }
+
+    fun recents(): Flow<List<Document>> = dao.recents()
+
+    fun newOnes(): Flow<List<Document>> = dao.newOnes(addedSince = clock() - SEVEN_DAYS, seenSince = seenSince)
+
+    fun all(sort: SortOrder): Flow<List<Document>> = when (sort) {
+        SortOrder.Name -> dao.allByName()
+        SortOrder.Date -> dao.allByDate()
+        SortOrder.Size -> dao.allBySize()
+    }
+
+    fun search(text: String): Flow<List<Document>> =
+        FtsQuery.build(text)?.let { dao.search(it) } ?: flowOf(emptyList())
+
+    suspend fun markOpened(id: Long) = dao.markOpened(id, clock())
+
+    suspend fun setPageCount(id: Long, count: Int) = dao.setPageCount(id, count)
+
+    /** Se guarda para la próxima sesión; la sesión actual sigue usando `seenSince`. */
+    fun markNewTabSeen() {
+        prefs.newTabSeenAt = clock()
+    }
+
+    private companion object {
+        const val SEVEN_DAYS = 7L * 24 * 60 * 60 * 1000
+    }
+}
