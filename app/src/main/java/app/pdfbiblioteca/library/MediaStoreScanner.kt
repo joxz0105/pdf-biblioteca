@@ -15,9 +15,9 @@ class MediaStoreScanner(private val context: Context) {
             MediaStore.Files.FileColumns.SIZE,
             MediaStore.Files.FileColumns.DATE_MODIFIED,
             MediaStore.Files.FileColumns.DATE_ADDED,
+            MediaStore.Files.FileColumns.MIME_TYPE,
         )
-        val selection = "${MediaStore.Files.FileColumns.MIME_TYPE} = ? OR " +
-            "(${MediaStore.Files.FileColumns.DATA} LIKE ? AND format != 12289)"
+        val selection = "${MediaStore.Files.FileColumns.MIME_TYPE} = ? OR ${MediaStore.Files.FileColumns.DATA} LIKE ?"
         val args = arrayOf("application/pdf", "%.pdf")
         val out = ArrayList<ScannedPdf>()
         val cursor = context.contentResolver.query(uri, projection, selection, args, null)
@@ -28,8 +28,11 @@ class MediaStoreScanner(private val context: Context) {
             val iSize = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns.SIZE)
             val iMod = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DATE_MODIFIED)
             val iAdded = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DATE_ADDED)
+            val iMime = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns.MIME_TYPE)
             while (c.moveToNext()) {
                 val path = c.getString(iData) ?: continue
+                // Una carpeta llamada "algo.pdf" coincide con el LIKE: sin tipo MIME, se descarta si es directorio.
+                if (c.getString(iMime) == null && File(path).isDirectory) continue
                 out += ScannedPdf(
                     path = path,
                     name = c.getString(iName) ?: File(path).name,
