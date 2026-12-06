@@ -126,8 +126,10 @@ private fun PdfPages(vm: ViewerViewModel, session: PdfSession) {
             offsetX = RenderMath.clampOffsetX(centroid.x - (centroid.x - offsetX) * actual + pan.x, new, viewportW)
             val dy = centroid.y / old - centroid.y / new - pan.y / new
             scale = new
-            val consumed = listState.dispatchRawDelta(dy)
-            pendingDy += dy - consumed
+            val total = dy + pendingDy
+            pendingDy = 0f
+            val consumed = listState.dispatchRawDelta(total)
+            pendingDy = total - consumed
         }
 
         // Applies the scroll delta that was clamped by the old bottom padding, once the new padding is laid out.

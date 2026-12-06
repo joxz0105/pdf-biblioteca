@@ -10,7 +10,9 @@ val keystoreProps = Properties().apply {
     val f = rootProject.file("keystore.properties")
     if (f.exists()) f.inputStream().use { load(it) }
 }
-val runNumber = System.getenv("GITHUB_RUN_NUMBER") ?: "1"
+val runNumber = System.getenv("GITHUB_RUN_NUMBER")
+    ?: providers.exec { commandLine("git", "rev-list", "--count", "HEAD") }
+        .standardOutput.asText.get().trim()
 
 android {
     namespace = "app.pdfbiblioteca"
