@@ -265,8 +265,8 @@ private fun DocumentRow(doc: Document, now: Long, vm: LibraryViewModel, onClick:
 @Composable
 private fun Thumbnail(doc: Document, vm: LibraryViewModel) {
     val widthPx = with(LocalDensity.current) { 48.dp.roundToPx() }
-    val bitmap by produceState<Bitmap?>(initialValue = null, doc.id, doc.modifiedAt) {
-        value = vm.thumbnail(doc, widthPx)
+    val bitmap by produceState<Bitmap?>(initialValue = vm.cachedThumbnail(doc, widthPx), doc.id, doc.modifiedAt) {
+        if (value == null) value = vm.thumbnail(doc, widthPx)
     }
     val shape = RoundedCornerShape(4.dp)
     Box(

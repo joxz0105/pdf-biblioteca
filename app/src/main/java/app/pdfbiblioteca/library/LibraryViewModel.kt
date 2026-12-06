@@ -2,6 +2,7 @@ package app.pdfbiblioteca.library
 
 import android.app.Application
 import android.graphics.Bitmap
+import android.util.Log
 import android.os.Environment
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -91,6 +92,8 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun thumbnail(doc: Document, widthPx: Int): Bitmap? =
         thumbnails.load(doc, widthPx) { count -> repo.setPageCount(doc.id, count) }
 
+    fun cachedThumbnail(doc: Document, widthPx: Int): Bitmap? = thumbnails.cached(doc, widthPx)
+
     private suspend fun sync() {
         _syncing.value = true
         try {
@@ -99,9 +102,14 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
             throw e
         } catch (e: Exception) {
             // Si falla (p. ej. MediaStore no disponible), se conserva el índice actual y se reintenta en el próximo cambio o al volver.
+            Log.w(TAG, "Library sync failed", e)
         } finally {
             _syncing.value = false
         }
+    }
+
+    private companion object {
+        const val TAG = "LibraryViewModel"
     }
 
     private data class Quad(val perm: Boolean, val tab: LibraryTab, val q: String, val sort: SortOrder)

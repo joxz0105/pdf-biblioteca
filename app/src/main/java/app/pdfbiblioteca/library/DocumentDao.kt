@@ -40,10 +40,10 @@ abstract class DocumentDao {
     @Query("SELECT * FROM documents ORDER BY name COLLATE NOCASE ASC")
     abstract fun allByName(): Flow<List<Document>>
 
-    @Query("SELECT * FROM documents ORDER BY modifiedAt DESC")
+    @Query("SELECT * FROM documents ORDER BY modifiedAt DESC, name COLLATE NOCASE ASC")
     abstract fun allByDate(): Flow<List<Document>>
 
-    @Query("SELECT * FROM documents ORDER BY sizeBytes DESC")
+    @Query("SELECT * FROM documents ORDER BY sizeBytes DESC, name COLLATE NOCASE ASC")
     abstract fun allBySize(): Flow<List<Document>>
 
     @Query(

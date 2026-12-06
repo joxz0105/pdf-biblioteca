@@ -23,8 +23,13 @@ class ThumbnailStore(context: Context) {
     @OptIn(ExperimentalCoroutinesApi::class)
     private val dispatcher = Dispatchers.IO.limitedParallelism(2)
 
+    private fun keyOf(doc: Document, widthPx: Int) = "${doc.id}_${doc.modifiedAt}_${doc.sizeBytes}_$widthPx"
+
+    /** Solo consulta la caché en memoria (sin I/O), para evitar parpadeos al reciclar filas. */
+    fun cached(doc: Document, widthPx: Int): Bitmap? = memory.get(keyOf(doc, widthPx))
+
     suspend fun load(doc: Document, widthPx: Int, onPageCount: suspend (Int) -> Unit): Bitmap? {
-        val key = "${doc.id}_${doc.modifiedAt}_${doc.sizeBytes}_$widthPx"
+        val key = keyOf(doc, widthPx)
         memory.get(key)?.let { return it }
         val bitmap = withContext(dispatcher) {
             val file = File(dir, "$key.webp")

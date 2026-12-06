@@ -16,10 +16,13 @@ class MediaStoreScanner(private val context: Context) {
             MediaStore.Files.FileColumns.DATE_MODIFIED,
             MediaStore.Files.FileColumns.DATE_ADDED,
         )
-        val selection = "${MediaStore.Files.FileColumns.MIME_TYPE} = ? OR ${MediaStore.Files.FileColumns.DATA} LIKE ?"
+        val selection = "${MediaStore.Files.FileColumns.MIME_TYPE} = ? OR " +
+            "(${MediaStore.Files.FileColumns.DATA} LIKE ? AND format != 12289)"
         val args = arrayOf("application/pdf", "%.pdf")
         val out = ArrayList<ScannedPdf>()
-        context.contentResolver.query(uri, projection, selection, args, null)?.use { c ->
+        val cursor = context.contentResolver.query(uri, projection, selection, args, null)
+            ?: throw IllegalStateException("MediaStore no disponible")
+        cursor.use { c ->
             val iData = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DATA)
             val iName = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DISPLAY_NAME)
             val iSize = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns.SIZE)
