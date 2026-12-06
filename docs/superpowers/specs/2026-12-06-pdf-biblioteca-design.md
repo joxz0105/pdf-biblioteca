@@ -22,7 +22,7 @@ App Android para ver y organizar PDFs. Prioridades, en orden:
 | Estilo | **Material You**: colores dinámicos y modo claro u oscuro según el sistema. |
 | Nombre | **PDF Biblioteca**. Paquete: `app.pdfbiblioteca`. |
 | Acceso a archivos | Todo el teléfono, con el permiso `MANAGE_EXTERNAL_STORAGE` ("Acceso a todos los archivos"). Se instala por fuera de Play Store, así que la política de Play Store no aplica. |
-| Firma del APK | Un keystore propio y fijo en el repositorio privado. Sin él, cada build tendría otra firma y Android rechazaría las actualizaciones. Es aceptable para una app personal; si algún día se publica, se cambia a un secreto de GitHub. |
+| Firma del APK | Un keystore propio y fijo, guardado en los secretos de GitHub y respaldado en la PC del usuario (`%USERPROFILE%\pdf-biblioteca-firma`). Nunca se guarda en el repositorio, que es público porque GitHub Actions no corre en repositorios privados de esta cuenta. |
 | Desarrollo | Opus orquesta, diseña y revisa. Sonnet 5.5 escribe el código, una tarea a la vez. Sin metodología SDD. |
 
 ## 3. Arquitectura

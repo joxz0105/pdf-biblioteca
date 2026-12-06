@@ -9,3 +9,5 @@ captures/
 .cxx/
 .kotlin/
 .superpowers/
+keystore/
+keystore.properties

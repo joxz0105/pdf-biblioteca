@@ -23,7 +23,7 @@ Spec: `docs/superpowers/specs/2026-12-06-pdf-biblioteca-design.md`
 - Versiones fijas, exactamente las de `gradle/libs.versions.toml` de la Tarea 1. No se actualizan.
 - **No hay Gradle wrapper** (no se commitea `gradlew` ni `gradle-wrapper.jar`). CI usa `gradle` instalado por `gradle/actions/setup-gradle@v4` con `gradle-version: 8.11.1`.
 - **No se compila en la PC.** Para verificar: `git push` y luego `gh run watch` (o `gh run view --log-failed` si falla). Si CI falla, se lee el log, se corrige y se vuelve a hacer push hasta que salga verde.
-- Firma: `keystore/release.jks` y `keystore.properties` ya están en el repo (los creó el orquestador). **No se modifican, no se regeneran y su contenido no se imprime.**
+- Firma: el repositorio es **público**. La clave vive solo en los secretos de GitHub (`KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`). El paso "Preparar firma" del workflow crea `keystore/release.jks` y `keystore.properties` en CI; ambos están en `.gitignore`. **Nunca se commitea una clave ni una contraseña, y no se modifica el paso "Preparar firma".**
 - Textos de UI en español.
 - Material You: `dynamicLightColorScheme` / `dynamicDarkColorScheme` según el sistema.
 - `PdfRenderer` solo se usa desde el hilo único de `PdfSession`.
