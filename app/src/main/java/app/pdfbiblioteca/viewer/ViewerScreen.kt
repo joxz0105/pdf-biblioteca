@@ -40,6 +40,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -53,13 +54,13 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlin.math.abs
 
 @Composable
 fun ViewerScreen(uri: Uri, onBack: () -> Unit) {
@@ -97,10 +98,11 @@ private fun ErrorView(error: OpenError, onBack: () -> Unit) {
 
 @Composable
 private fun PdfPages(vm: ViewerViewModel, session: PdfSession) {
-    val listState = remember(session) { LazyListState() }
+    val listState = rememberSaveable(session, saver = LazyListState.Saver) { LazyListState() }
     var scale by remember(session) { mutableFloatStateOf(1f) }
     var offsetX by remember(session) { mutableFloatStateOf(0f) }
-    val bucket by remember(session) { derivedStateOf { RenderMath.zoomBucket(scale) } }
+    var committedScale by remember(session) { mutableFloatStateOf(1f) }
+    val bucket by remember(session) { derivedStateOf { RenderMath.zoomBucket(committedScale) } }
     val bars = WindowInsets.systemBars.asPaddingValues()
 
     BoxWithConstraints(
@@ -111,6 +113,8 @@ private fun PdfPages(vm: ViewerViewModel, session: PdfSession) {
         val viewportWidthPx = constraints.maxWidth
         val viewportW = viewportWidthPx.toFloat()
         val renderWidth = viewportWidthPx * bucket
+        val viewportHeightPx = constraints.maxHeight.toFloat()
+        val extraBottom = with(LocalDensity.current) { (viewportHeightPx * (1f - 1f / committedScale)).toDp() }
 
         fun applyZoom(zoom: Float, centroid: Offset, pan: Offset) {
             val old = scale
@@ -150,18 +154,21 @@ private fun PdfPages(vm: ViewerViewModel, session: PdfSession) {
                                 event.changes.forEach { it.consume() }
                             } else if (scale > 1f) {
                                 val pan = event.calculatePan()
-                                if (abs(pan.x) > abs(pan.y)) {
-                                    offsetX = RenderMath.clampOffsetX(offsetX + pan.x, scale, viewportW)
-                                    event.changes.forEach { it.consume() }
-                                }
+                                offsetX = RenderMath.clampOffsetX(offsetX + pan.x, scale, viewportW)
                             }
                         } while (event.changes.any { it.pressed })
+                        if (scale < 1.02f) {
+                            scale = 1f
+                            offsetX = 0f
+                        }
+                        committedScale = scale
                     }
                 }
                 .pointerInput(session, viewportWidthPx) {
                     detectTapGestures(onDoubleTap = { pos ->
                         val target = if (scale > 1f) 1f else 2.5f
                         applyZoom(target / scale, pos, Offset.Zero)
+                        committedScale = scale
                     })
                 }
                 .graphicsLayer {
@@ -173,11 +180,11 @@ private fun PdfPages(vm: ViewerViewModel, session: PdfSession) {
             verticalArrangement = Arrangement.spacedBy(8.dp),
             contentPadding = PaddingValues(
                 top = bars.calculateTopPadding() + 8.dp,
-                bottom = bars.calculateBottomPadding() + 8.dp,
+                bottom = bars.calculateBottomPadding() + 8.dp + extraBottom,
             ),
         ) {
             items(count = session.pageCount, key = { it }) { index ->
-                PageItem(vm, session, index, renderWidth)
+                PageItem(vm, session, index, renderWidth, viewportWidthPx)
             }
         }
 
@@ -197,8 +204,10 @@ private fun PdfPages(vm: ViewerViewModel, session: PdfSession) {
 }
 
 @Composable
-private fun PageItem(vm: ViewerViewModel, session: PdfSession, index: Int, renderWidth: Int) {
-    var bitmap by remember(session, index) { mutableStateOf(vm.cachedBitmap(index, renderWidth)) }
+private fun PageItem(vm: ViewerViewModel, session: PdfSession, index: Int, renderWidth: Int, viewportWidthPx: Int) {
+    var bitmap by remember(session, index) {
+        mutableStateOf(vm.cachedBitmap(index, renderWidth) ?: vm.cachedBitmap(index, viewportWidthPx))
+    }
     LaunchedEffect(session, index, renderWidth) {
         vm.pageBitmap(index, renderWidth)?.let { bitmap = it }
     }
