@@ -11,6 +11,7 @@ import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -43,6 +44,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -102,6 +104,7 @@ private fun PdfPages(vm: ViewerViewModel, session: PdfSession) {
     var scale by remember(session) { mutableFloatStateOf(1f) }
     var offsetX by remember(session) { mutableFloatStateOf(0f) }
     var committedScale by remember(session) { mutableFloatStateOf(1f) }
+    var pendingDy by remember(session) { mutableFloatStateOf(0f) }
     val bucket by remember(session) { derivedStateOf { RenderMath.zoomBucket(committedScale) } }
     val bars = WindowInsets.systemBars.asPaddingValues()
 
@@ -123,7 +126,18 @@ private fun PdfPages(vm: ViewerViewModel, session: PdfSession) {
             offsetX = RenderMath.clampOffsetX(centroid.x - (centroid.x - offsetX) * actual + pan.x, new, viewportW)
             val dy = centroid.y / old - centroid.y / new - pan.y / new
             scale = new
-            listState.dispatchRawDelta(dy)
+            val consumed = listState.dispatchRawDelta(dy)
+            pendingDy += dy - consumed
+        }
+
+        // Applies the scroll delta that was clamped by the old bottom padding, once the new padding is laid out.
+        LaunchedEffect(committedScale) {
+            withFrameNanos { }
+            if (pendingDy != 0f) {
+                val dy = pendingDy
+                pendingDy = 0f
+                listState.scrollBy(dy)
+            }
         }
 
         LaunchedEffect(session, viewportWidthPx) {
@@ -146,6 +160,7 @@ private fun PdfPages(vm: ViewerViewModel, session: PdfSession) {
                 .pointerInput(session, viewportWidthPx) {
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        pendingDy = 0f
                         do {
                             val event = awaitPointerEvent(PointerEventPass.Initial)
                             val pressed = event.changes.count { it.pressed }
@@ -161,12 +176,14 @@ private fun PdfPages(vm: ViewerViewModel, session: PdfSession) {
                             scale = 1f
                             offsetX = 0f
                         }
+                        if (committedScale == scale) pendingDy = 0f
                         committedScale = scale
                     }
                 }
                 .pointerInput(session, viewportWidthPx) {
                     detectTapGestures(onDoubleTap = { pos ->
                         val target = if (scale > 1f) 1f else 2.5f
+                        committedScale = RenderMath.clampScale(target)
                         applyZoom(target / scale, pos, Offset.Zero)
                         committedScale = scale
                     })
