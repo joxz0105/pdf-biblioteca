@@ -1,0 +1,285 @@
+package app.pdfbiblioteca.library
+
+import android.content.Intent
+import android.graphics.Bitmap
+import android.net.Uri
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Tab
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import java.io.File
+
+@Composable
+fun LibraryScreen(onOpenDocument: (Uri) -> Unit, onOpenPicked: (Uri) -> Unit) {
+    val vm: LibraryViewModel = viewModel()
+    LifecycleResumeEffect(Unit) {
+        vm.onResume()
+        onPauseOrDispose { }
+    }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) onOpenPicked(uri)
+    }
+    val pickFile = { picker.launch(arrayOf("application/pdf")) }
+    val hasPermission by vm.hasPermission.collectAsStateWithLifecycle()
+
+    if (!hasPermission) {
+        PermissionRequest(onPick = pickFile)
+    } else {
+        LibraryContent(
+            vm = vm,
+            onOpen = { doc ->
+                vm.opened(doc)
+                onOpenDocument(Uri.fromFile(File(doc.path)))
+            },
+            onPick = pickFile,
+        )
+    }
+}
+
+@Composable
+private fun PermissionRequest(onPick: () -> Unit) {
+    val context = LocalContext.current
+    Column(
+        Modifier.fillMaxSize().padding(32.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text("Tu biblioteca de PDFs", style = MaterialTheme.typography.headlineSmall)
+        Spacer(Modifier.height(16.dp))
+        Text(
+            "Para mostrar todos los PDFs de tu teléfono y luego poder renombrarlos u organizarlos, " +
+                "PDF Biblioteca necesita el permiso \"Acceso a todos los archivos\". Tus archivos no salen del teléfono.",
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(24.dp))
+        Button(onClick = {
+            val specific = Intent(
+                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                Uri.parse("package:${context.packageName}"),
+            )
+            runCatching { context.startActivity(specific) }.onFailure {
+                runCatching { context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) }
+            }
+        }) { Text("Conceder acceso") }
+        Spacer(Modifier.height(8.dp))
+        TextButton(onClick = onPick) { Text("Abrir un PDF suelto") }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LibraryContent(vm: LibraryViewModel, onOpen: (Document) -> Unit, onPick: () -> Unit) {
+    val tab by vm.tab.collectAsStateWithLifecycle()
+    val query by vm.query.collectAsStateWithLifecycle()
+    val sort by vm.sort.collectAsStateWithLifecycle()
+    val syncing by vm.syncing.collectAsStateWithLifecycle()
+    val docs by vm.documents.collectAsStateWithLifecycle()
+    val now = remember(docs) { System.currentTimeMillis() }
+
+    Scaffold(
+        topBar = {
+            Column(Modifier.statusBarsPadding()) {
+                Row(Modifier.padding(start = 12.dp, end = 4.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = vm::setQuery,
+                        modifier = Modifier.weight(1f),
+                        placeholder = { Text("Buscar PDFs") },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        trailingIcon = {
+                            if (query.isNotEmpty()) {
+                                IconButton(onClick = { vm.setQuery("") }) {
+                                    Icon(Icons.Default.Clear, contentDescription = "Borrar búsqueda")
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(28.dp),
+                    )
+                    LibraryMenu(sort = sort, onSort = vm::setSort, onPick = onPick)
+                }
+                if (query.isBlank()) {
+                    PrimaryTabRow(selectedTabIndex = tab.ordinal) {
+                        LibraryTab.entries.forEach { t ->
+                            Tab(selected = t == tab, onClick = { vm.selectTab(t) }, text = { Text(t.label) })
+                        }
+                    }
+                }
+                if (syncing) LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
+        },
+    ) { padding ->
+        val list = docs
+        when {
+            list == null -> Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator()
+            }
+            list.isEmpty() -> EmptyState(
+                modifier = Modifier.padding(padding),
+                text = when {
+                    query.isNotBlank() -> "No hay PDFs que coincidan con \"$query\"."
+                    tab == LibraryTab.Recent -> "Aún no has abierto ningún PDF."
+                    tab == LibraryTab.New -> "No hay PDFs nuevos en los últimos 7 días."
+                    syncing -> "Buscando PDFs en el teléfono…"
+                    else -> "No se encontraron PDFs en el teléfono."
+                },
+                action = if (query.isBlank() && tab == LibraryTab.Recent) ("Ver todos" to { vm.selectTab(LibraryTab.All) }) else null,
+            )
+            else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = padding) {
+                items(list, key = { it.id }) { doc ->
+                    DocumentRow(doc = doc, now = now, vm = vm, onClick = { onOpen(doc) })
+                    HorizontalDivider(Modifier.padding(start = 76.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LibraryMenu(sort: SortOrder, onSort: (SortOrder) -> Unit, onPick: () -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { open = true }) { Icon(Icons.Default.MoreVert, contentDescription = "Más opciones") }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            SortOrder.entries.forEach { order ->
+                DropdownMenuItem(
+                    text = { Text("Ordenar por ${order.label.lowercase()}") },
+                    leadingIcon = { if (order == sort) Icon(Icons.Default.Check, contentDescription = null) },
+                    onClick = {
+                        onSort(order)
+                        open = false
+                    },
+                )
+            }
+            HorizontalDivider()
+            DropdownMenuItem(text = { Text("Abrir un archivo…") }, onClick = {
+                open = false
+                onPick()
+            })
+        }
+    }
+}
+
+@Composable
+private fun EmptyState(modifier: Modifier, text: String, action: Pair<String, () -> Unit>?) {
+    Column(
+        modifier.fillMaxSize().padding(32.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(text, textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyLarge)
+        if (action != null) {
+            Spacer(Modifier.height(12.dp))
+            TextButton(onClick = action.second) { Text(action.first) }
+        }
+    }
+}
+
+@Composable
+private fun DocumentRow(doc: Document, now: Long, vm: LibraryViewModel, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Thumbnail(doc, vm)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                Formatters.displayName(doc.name),
+                style = MaterialTheme.typography.bodyLarge,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                listOfNotNull(
+                    Formatters.size(doc.sizeBytes),
+                    Formatters.date(doc.modifiedAt, now),
+                    doc.pageCount?.let { "$it págs" },
+                ).joinToString(" · "),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun Thumbnail(doc: Document, vm: LibraryViewModel) {
+    val widthPx = with(LocalDensity.current) { 48.dp.roundToPx() }
+    val bitmap by produceState<Bitmap?>(initialValue = null, doc.id, doc.modifiedAt) {
+        value = vm.thumbnail(doc, widthPx)
+    }
+    val shape = RoundedCornerShape(4.dp)
+    Box(
+        Modifier
+            .size(width = 48.dp, height = 64.dp)
+            .clip(shape)
+            .background(Color.White)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape),
+        contentAlignment = Alignment.Center,
+    ) {
+        bitmap?.let { bmp ->
+            val image = remember(bmp) { bmp.asImageBitmap() }
+            Image(image, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+        }
+    }
+}

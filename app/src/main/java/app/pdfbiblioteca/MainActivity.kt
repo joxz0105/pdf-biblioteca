@@ -9,7 +9,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import app.pdfbiblioteca.ui.HomeScreen
+import app.pdfbiblioteca.library.LibraryScreen
 import app.pdfbiblioteca.ui.theme.PdfBibliotecaTheme
 import app.pdfbiblioteca.viewer.ViewerScreen
 
@@ -31,13 +31,19 @@ class MainActivity : ComponentActivity() {
             PdfBibliotecaTheme {
                 val uri = openUri
                 if (uri == null) {
-                    HomeScreen(onOpen = { picked ->
-                        runCatching {
-                            contentResolver.takePersistableUriPermission(picked, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        }
-                        openedFromOtherApp = false
-                        openUri = picked
-                    })
+                    LibraryScreen(
+                        onOpenDocument = { docUri ->
+                            openedFromOtherApp = false
+                            openUri = docUri
+                        },
+                        onOpenPicked = { picked ->
+                            runCatching {
+                                contentResolver.takePersistableUriPermission(picked, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            openedFromOtherApp = false
+                            openUri = picked
+                        },
+                    )
                 } else {
                     ViewerScreen(uri = uri, onBack = {
                         if (openedFromOtherApp) finish() else openUri = null
