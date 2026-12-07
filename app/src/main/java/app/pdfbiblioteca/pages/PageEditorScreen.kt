@@ -337,6 +337,9 @@ private fun PageGrid(vm: PageEditorViewModel, s: EditorState.Ready) {
     val dragStep: () -> Boolean = step@{
         val key = draggingKey ?: return@step false
         val current = gridState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == key } ?: return@step false
+        // Tras un movimiento el layoutInfo queda viejo hasta la siguiente medición: solo se actúa si coincide con el modelo.
+        val modelIndex = (vm.state.value as? EditorState.Ready)?.pages?.indexOfFirst { it.source == key }
+        if (modelIndex == null || current.index != modelIndex) return@step false
         val center = Offset(current.offset.x.toFloat(), current.offset.y.toFloat()) +
             Offset(current.size.width / 2f, current.size.height / 2f) + dragDelta
         val target = gridState.itemAtContent(center)
