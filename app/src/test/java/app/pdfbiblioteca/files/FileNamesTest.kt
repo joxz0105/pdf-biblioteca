@@ -17,6 +17,12 @@ class FileNamesTest {
         assertNull(FileNames.sanitize(".."))
     }
 
+    @Test fun sanitize_rechazaOcultosYCaracteresDeFat() {
+        assertNull(FileNames.sanitize(".oculto"))
+        assertNull(FileNames.sanitize("a:b"))
+        for (c in "\\:*?\"<>|") assertNull("a${c}b", FileNames.sanitize("a${c}b"))
+    }
+
     @Test fun copyName_primeraYSiguientes() {
         assertEquals("Doc (copia).pdf", FileNames.copyName("Doc.pdf") { false })
         val taken = setOf("Doc (copia).pdf", "Doc (copia 2).pdf")

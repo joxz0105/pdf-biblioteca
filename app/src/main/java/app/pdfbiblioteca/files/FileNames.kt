@@ -7,7 +7,9 @@ object FileNames {
     fun sanitize(input: String): String? {
         val base = input.trim().removeSuffixIgnoreCase(".pdf").trim()
         if (base.isEmpty() || base == "." || base == "..") return null
-        if (base.any { it == '/' || it == '\u0000' }) return null
+        if (base.startsWith('.')) return null
+        // '/' y NUL no existen en rutas; el resto lo rechazan FAT/exFAT (tarjetas SD).
+        if (base.any { it == '/' || it == '\u0000' || it in "\\:*?\"<>|" }) return null
         val name = "$base.pdf"
         return if (name.toByteArray(Charsets.UTF_8).size > MAX_BYTES) null else name
     }

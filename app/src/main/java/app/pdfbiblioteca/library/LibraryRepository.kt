@@ -31,6 +31,12 @@ class LibraryRepository(
     private val syncMutex = Mutex()
     private val seenSince: Long = prefs.newTabSeenAt.let { if (it == 0L) Long.MAX_VALUE else it }
 
+    /**
+     * Candado del índice: lo toma sync() y las operaciones de archivo (disco + fila). No es reentrante,
+     * así que dentro del bloque no se puede llamar a sync().
+     */
+    internal suspend fun <T> withIndexLock(block: suspend () -> T): T = syncMutex.withLock { block() }
+
     /** Compara MediaStore con el índice y aplica las diferencias. Seguro de llamar varias veces (se serializa). */
     suspend fun sync() = syncMutex.withLock {
         withContext(Dispatchers.IO) {

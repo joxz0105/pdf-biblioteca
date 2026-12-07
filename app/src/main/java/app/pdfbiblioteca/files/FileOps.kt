@@ -1,12 +1,15 @@
 package app.pdfbiblioteca.files
 
+import android.util.Log
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 
 enum class FileError(val message: String) {
     InvalidName("El nombre no es válido."),
     AlreadyExists("Ya existe un archivo con ese nombre en esa carpeta."),
     NotFound("El archivo ya no existe."),
+    FolderNotFound("La carpeta de destino no existe."),
     NoSpace("No hay espacio suficiente."),
     Failed("No se pudo completar la operación."),
 }
@@ -18,6 +21,7 @@ sealed interface FileOpResult {
 
 /** Operaciones sobre java.io.File que nunca dejan un archivo a medias. Bloqueantes: llamar desde Dispatchers.IO. */
 object FileOps {
+    private const val TAG = "FileOps"
 
     fun rename(path: String, newName: String): FileOpResult {
         val src = File(path)
@@ -27,10 +31,12 @@ object FileOps {
         // Cambio solo de mayúsculas: en FAT/sdcardfs "existe" el mismo archivo; se renombra en dos pasos.
         if (dst.exists() && !dst.path.equals(src.path, ignoreCase = true)) return FileOpResult.Failed(FileError.AlreadyExists)
         if (dst.exists()) {
+            // Un archivo con ese nombre exacto es otro distinto (almacenamiento sensible a mayúsculas): no pisarlo.
+            if (src.parentFile?.list()?.contains(newName) == true) return FileOpResult.Failed(FileError.AlreadyExists)
             val mid = File(src.parentFile, ".${src.name}.renombrando")
             if (!src.renameTo(mid)) return FileOpResult.Failed(FileError.Failed)
             return if (mid.renameTo(dst)) FileOpResult.Ok(dst.path) else {
-                mid.renameTo(src)
+                if (!mid.renameTo(src)) Log.w(TAG, "Renombrado a medias: el archivo quedó en ${mid.path} (destino ${dst.path}, origen ${src.path})")
                 FileOpResult.Failed(FileError.Failed)
             }
         }
@@ -41,6 +47,7 @@ object FileOps {
         val src = File(path)
         if (!src.isFile) return FileOpResult.Failed(FileError.NotFound)
         val dir = File(targetDir)
+        if (!dir.isDirectory) return FileOpResult.Failed(FileError.FolderNotFound)
         val dst = File(dir, src.name)
         if (dst.path == src.path) return FileOpResult.Ok(src.path)
         if (dst.exists()) return FileOpResult.Failed(FileError.AlreadyExists)
@@ -60,6 +67,7 @@ object FileOps {
         val src = File(path)
         if (!src.isFile) return FileOpResult.Failed(FileError.NotFound)
         val dir = File(targetDir)
+        if (!dir.isDirectory) return FileOpResult.Failed(FileError.FolderNotFound)
         val name = if (File(dir, src.name).exists()) FileNames.copyName(src.name) { File(dir, it).exists() } else src.name
         val dst = File(dir, name)
         val error = copyAtomically(src, dst)
@@ -70,11 +78,17 @@ object FileOps {
     private fun copyAtomically(src: File, dst: File): FileError? {
         val dir = dst.parentFile ?: return FileError.Failed
         if (!dir.isDirectory) return FileError.NotFound
-        if (dir.usableSpace in 0 until src.length()) return FileError.NoSpace
+        if (dir.usableSpace < src.length()) return FileError.NoSpace
         val part = File(dir, ".${dst.name}.part")
         return try {
-            src.inputStream().use { input -> part.outputStream().use { output -> input.copyTo(output) } }
+            src.inputStream().use { input ->
+                FileOutputStream(part).use { output ->
+                    input.copyTo(output)
+                    output.fd.sync() // en disco antes de que move borre el original
+                }
+            }
             part.setLastModified(src.lastModified())
+            if (dst.exists()) return FileError.AlreadyExists
             if (part.renameTo(dst)) null else FileError.Failed
         } catch (e: IOException) {
             if (dir.usableSpace < src.length()) FileError.NoSpace else FileError.Failed

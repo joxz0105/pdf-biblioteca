@@ -9,6 +9,7 @@ import java.io.File
 
 object ShareIntents {
     fun forPaths(context: Context, paths: List<String>): Intent {
+        require(paths.isNotEmpty()) { "paths vacío" }
         val uris = paths.map { FileProvider.getUriForFile(context, "${context.packageName}.files", File(it)) }
         val send = if (uris.size == 1) {
             Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris[0])

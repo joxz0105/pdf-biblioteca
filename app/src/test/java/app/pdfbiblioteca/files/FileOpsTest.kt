@@ -40,6 +40,29 @@ class FileOpsTest {
         val r = FileOps.move(a.path, dest.path)
         assertEquals(FileOpResult.Ok(File(dest, "a.pdf").path), r)
         assertFalse(a.exists())
+        assertEquals("contenido", File(dest, "a.pdf").readText())
+    }
+
+    @Test fun rename_soloMayusculas_dejaUnSoloArchivoConElContenido() {
+        val a = pdf(tmp.root, "a.pdf", "A")
+        val r = FileOps.rename(a.path, "A.pdf")
+        assertEquals(FileOpResult.Ok(File(tmp.root, "A.pdf").path), r)
+        assertEquals(listOf("A.pdf"), tmp.root.list()!!.toList())
+        assertEquals("A", File(tmp.root, "A.pdf").readText())
+    }
+
+    @Test fun move_aCarpetaInexistente_noTocaElOrigen() {
+        val a = pdf(tmp.root, "a.pdf", "A")
+        val r = FileOps.move(a.path, File(tmp.root, "no-existe").path)
+        assertEquals(FileOpResult.Failed(FileError.FolderNotFound), r)
+        assertEquals("A", a.readText())
+    }
+
+    @Test fun copy_aCarpetaInexistente_noTocaElOrigen() {
+        val a = pdf(tmp.root, "a.pdf", "A")
+        val r = FileOps.copy(a.path, File(tmp.root, "no-existe").path)
+        assertEquals(FileOpResult.Failed(FileError.FolderNotFound), r)
+        assertEquals("A", a.readText())
     }
 
     @Test fun move_conflicto_noTocaNada() {
