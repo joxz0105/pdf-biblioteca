@@ -12,6 +12,7 @@ enum class FileError(val message: String) {
     FolderNotFound("La carpeta de destino no existe."),
     NoSpace("No hay espacio suficiente."),
     Failed("No se pudo completar la operación."),
+    IndexNotUpdated("El archivo se cambió, pero la biblioteca no se pudo actualizar. Ábrelo desde su nueva ubicación."),
 }
 
 sealed interface FileOpResult {

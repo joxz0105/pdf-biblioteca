@@ -54,8 +54,13 @@ class FileActions(private val app: PdfBibliotecaApp, private val repo: LibraryRe
                             val indexed = guarded("renombrar ${doc.id}") { dao.movePath(doc.id, r.path, name) }
                             if (!indexed) {
                                 // Sin índice actualizado el próximo sync borraría la fila (página, favorito, colecciones): se deshace en disco.
-                                runCatching { FileOps.rename(r.path, File(doc.path).name) }
-                                FileError.Failed
+                                val undone = runCatching { FileOps.rename(r.path, File(doc.path).name) }.getOrNull() is FileOpResult.Ok
+                                if (undone) {
+                                    FileError.Failed
+                                } else {
+                                    Log.w(TAG, "No se pudo deshacer el renombrado: el archivo quedó en ${r.path} y la fila en ${doc.path}")
+                                    FileError.IndexNotUpdated
+                                }
                             } else {
                                 null
                             }
@@ -91,11 +96,14 @@ class FileActions(private val app: PdfBibliotecaApp, private val repo: LibraryRe
                                 } catch (e: Exception) {
                                     false
                                 }
-                                if (!undone) {
+                                if (undone) {
+                                    failures += doc to FileError.Failed
+                                } else {
+                                    Log.w(TAG, "No se pudo deshacer el movimiento: el archivo quedó en ${r.path} y la fila en ${doc.path}")
                                     old += doc.path
                                     new += r.path
+                                    failures += doc to FileError.IndexNotUpdated
                                 }
-                                failures += doc to FileError.Failed
                             }
                         }
                     }
@@ -155,7 +163,8 @@ class FileActions(private val app: PdfBibliotecaApp, private val repo: LibraryRe
             for (doc in docs) {
                 try {
                     val file = File(doc.path)
-                    val deleted = file.delete() || (!file.exists() && dao.byPath(doc.path)?.id == doc.id)
+                    val owned = dao.byPath(doc.path)?.id == doc.id
+                    val deleted = owned && (file.delete() || !file.exists())
                     if (deleted) gone += doc else failures += doc to FileError.Failed
                 } catch (e: Exception) {
                     Log.w(TAG, "Borrar falló", e)
