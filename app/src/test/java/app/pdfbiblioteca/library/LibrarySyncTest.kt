@@ -65,11 +65,21 @@ class LibrarySyncTest {
     @Test fun listadoPeroInexistente_noSeAgregaYSeBorraSiEstaba() {
         val plan = LibrarySync.plan(
             listOf(doc(1, "/a/viejo.pdf")),
-            listOf(scanned("/a/viejo.pdf"), scanned("/a/fantasma.pdf")),
+            listOf(scanned("/a/fantasma.pdf")),
             now,
             exists = { false },
         )
         assertTrue(plan.inserts.isEmpty())
         assertEquals(listOf(1L), plan.deleteIds)
+    }
+
+    @Test fun yaIndexadoYListado_noSeConsultaElDisco() {
+        val plan = LibrarySync.plan(
+            listOf(doc(1, "/a/a.pdf")),
+            listOf(scanned("/a/a.pdf")),
+            now,
+            exists = { error("no debe consultarse") },
+        )
+        assertTrue(plan.deleteIds.isEmpty())
     }
 }

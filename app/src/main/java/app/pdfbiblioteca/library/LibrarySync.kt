@@ -20,6 +20,8 @@ data class SyncPlan(
  * Compara el índice guardado con lo que hay en el dispositivo. La identidad de un documento es su ruta.
  * Un documento se borra solo si MediaStore no lo lista y su archivo no existe (cubre la ventana entre
  * renombrar/mover y el re-escaneo de MediaStore).
+ * `exists` (opcional) solo se consulta para rutas listadas que aún no están indexadas (altas nuevas) y
+ * para las indexadas que MediaStore ya no lista; las ya indexadas y listadas no tocan el disco.
  */
 object LibrarySync {
     fun plan(existing: List<Document>, scanned: List<ScannedPdf>, now: Long, exists: ((String) -> Boolean)? = null): SyncPlan {
@@ -31,7 +33,7 @@ object LibrarySync {
         for (s in scanned) {
             if (s.path in seen) continue
             val old = byPath[s.path]
-            if (exists != null && !exists(s.path)) continue
+            if (old == null && exists != null && !exists(s.path)) continue
             seen.add(s.path)
             if (old == null) {
                 inserts += Document(
