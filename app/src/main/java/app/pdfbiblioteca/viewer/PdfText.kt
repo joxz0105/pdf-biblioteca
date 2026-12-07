@@ -67,14 +67,20 @@ class PdfText private constructor(private val doc: PDDocument, val pageCount: In
         suspend fun open(context: Context, uri: Uri): PdfText? = withContext(Dispatchers.IO) {
             try {
                 val dir = tempDir(context).apply { mkdirs() }
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    val doc = PDDocument.load(input, MemoryUsageSetting.setupTempFileOnly().setTempDir(dir))
-                    try {
-                        PdfText(doc, doc.numberOfPages)
-                    } catch (e: Throwable) {
-                        runCatching { doc.close() }
-                        throw e
-                    }
+                val memory = MemoryUsageSetting.setupTempFileOnly().setTempDir(dir)
+                val path = uri.path
+                // Con una ruta real (PDFs de la biblioteca) se lee el archivo directo, sin copiarlo entero al caché.
+                val doc = if (uri.scheme == "file" && path != null) {
+                    PDDocument.load(File(path), memory)
+                } else {
+                    context.contentResolver.openInputStream(uri)?.use { input -> PDDocument.load(input, memory) }
+                        ?: return@withContext null
+                }
+                try {
+                    PdfText(doc, doc.numberOfPages)
+                } catch (e: Throwable) {
+                    runCatching { doc.close() }
+                    throw e
                 }
             } catch (e: CancellationException) {
                 throw e

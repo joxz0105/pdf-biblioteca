@@ -292,7 +292,7 @@ private fun DocumentRow(doc: Document, now: Long, vm: LibraryViewModel, onClick:
                     Formatters.size(doc.sizeBytes),
                     Formatters.date(doc.modifiedAt, now),
                     doc.pageCount?.let { count ->
-                        if (doc.lastPage > 0) "Pág. ${doc.lastPage + 1} de $count" else "$count págs"
+                        if (doc.lastPage in 1 until count) "Pág. ${doc.lastPage + 1} de $count" else "$count págs"
                     },
                 ).joinToString(" · "),
                 style = MaterialTheme.typography.bodySmall,
