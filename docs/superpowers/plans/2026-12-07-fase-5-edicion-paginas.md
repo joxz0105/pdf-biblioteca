@@ -68,7 +68,7 @@ app/src/test/java/app/pdfbiblioteca/
     pages/ThumbFitTest.kt                                 (crear, T3)
 ```
 
-Conteo de pruebas: 72 → **84** (T1) → **88** (T2) → **89** (T3) → 89 (T4).
+Conteo de pruebas: 72 → **86** (T1) → **90** (T2) → **91** (T3) → 91 (T4).
 
 ---
 
@@ -491,7 +491,7 @@ object PdfPages {
 **Files:**
 - Create: `app/src/main/java/app/pdfbiblioteca/files/SafeWrite.kt`, `app/src/main/java/app/pdfbiblioteca/pages/PageJobs.kt`
 - Modify: `files/FileOps.kt` (FileError nuevo + `FileStamp`), `files/FileActions.kt`, `library/DocumentDao.kt`, `PdfBibliotecaApp.kt`
-- Test: `app/src/test/java/app/pdfbiblioteca/files/SafeWriteTest.kt` (2), `library/DocumentDaoTest.kt` (+2) → total **88**
+- Test: `app/src/test/java/app/pdfbiblioteca/files/SafeWriteTest.kt` (2), `library/DocumentDaoTest.kt` (+2) → total **90**
 
 **Interfaces:**
 - Consumes: T1 (`PdfPages`, `EditedPage`, `PageException`, `FileNames.suffixedName`).
@@ -842,7 +842,7 @@ class PageJobs(private val app: PdfBibliotecaApp) {
 
 `PdfBibliotecaApp.kt`: agregar `val pageJobs: PageJobs by lazy { PageJobs(this) }` (import `app.pdfbiblioteca.pages.PageJobs`).
 
-- [ ] **Paso 4:** correr el comando completo: **88** pruebas, `BUILD SUCCESSFUL`.
+- [ ] **Paso 4:** correr el comando completo: **90** pruebas, `BUILD SUCCESSFUL`.
 - [ ] **Paso 5:** commit `feat: guardado seguro de PDFs editados: temporal, reemplazo y PDF nuevo`.
 
 ---
@@ -851,7 +851,7 @@ class PageJobs(private val app: PdfBibliotecaApp) {
 
 **Files:**
 - Create: `app/src/main/java/app/pdfbiblioteca/pages/ThumbFit.kt`, `pages/PageEditorViewModel.kt`, `pages/PageEditorScreen.kt`
-- Test: `app/src/test/java/app/pdfbiblioteca/pages/ThumbFitTest.kt` (1) → total **89**
+- Test: `app/src/test/java/app/pdfbiblioteca/pages/ThumbFitTest.kt` (1) → total **91**
 
 **Interfaces:**
 - Consumes: T1 (`PageEdits`, `EditedPage`), T2 (`PageJobs`, `JobResult`, `FileStamp`), `viewer.PdfSession` (`open`, `render`, `knownPageSize`, `pageCount`, `close`), `viewer.OpenResult`, `viewer.userMessage`, `viewer.SizedLruCache`.
@@ -1024,7 +1024,7 @@ Modifier.pointerInput(Unit) {
    - **Mensajes:** con `SnackbarHost`, recogiendo `vm.messages`.
 
 - [ ] **Paso 1:** prueba de `ThumbFit` (falla), implementar `ThumbFit`, luego el VM y la pantalla.
-- [ ] **Paso 2:** verificar con el comando completo: **89** pruebas, `BUILD SUCCESSFUL`.
+- [ ] **Paso 2:** verificar con el comando completo: **91** pruebas, `BUILD SUCCESSFUL`.
 - [ ] **Paso 3:** commit `feat: editor de páginas con rotar, quitar, reordenar, extraer y guardar`.
 
 ---
@@ -1078,7 +1078,7 @@ Requisitos:
    - Todos los `viewModelScope.launch` del VM pasan a ser `viewModelScope.launch(safe)`. `runBatch` además baja `_busyCount` en su `finally`, como hoy.
 
 - [ ] **Paso 1:** implementar.
-- [ ] **Paso 2:** verificar: comando completo, **89** pruebas, `BUILD SUCCESSFUL`.
+- [ ] **Paso 2:** verificar: comando completo, **91** pruebas, `BUILD SUCCESSFUL`.
 - [ ] **Paso 3:** commit `feat: editar páginas desde el visor y la biblioteca, y unir PDFs`.
 
 **Checklist manual en el dispositivo** (el orquestador la entrega con el APK):
