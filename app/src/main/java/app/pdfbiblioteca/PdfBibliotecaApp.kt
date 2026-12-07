@@ -7,11 +7,17 @@ import app.pdfbiblioteca.library.LibraryRepository
 import app.pdfbiblioteca.library.MediaStoreScanner
 import app.pdfbiblioteca.library.ThumbnailStore
 import app.pdfbiblioteca.viewer.ViewerPrefs
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 
 class PdfBibliotecaApp : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        PDFBoxResourceLoader.init(applicationContext)
+    }
+
     val library: LibraryRepository by lazy {
         LibraryRepository(this, LibraryDatabase.create(this), LibraryPrefs(this), MediaStoreScanner(this))
     }

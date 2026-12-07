@@ -48,6 +48,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -56,6 +60,8 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.TextField
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
@@ -90,11 +96,13 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import android.widget.Toast
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.flow.collectLatest
@@ -111,7 +119,8 @@ fun ViewerScreen(uri: Uri, onBack: () -> Unit) {
         vm.close()
         onBack()
     }
-    BackHandler(onBack = back)
+    val search by vm.search.collectAsStateWithLifecycle()
+    BackHandler { if (search != null) vm.closeSearch() else back() }
 
     val state by vm.state.collectAsStateWithLifecycle()
     when (val s = state) {
@@ -156,6 +165,12 @@ private fun PdfPages(vm: ViewerViewModel, ready: ViewerState.Ready, onBack: () -
     }
     LaunchedEffect(session) {
         snapshotFlow { currentPage }.distinctUntilChanged().collect { vm.onPageChanged(session, it) }
+    }
+    val search by vm.search.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val hitPage = search?.let { s -> s.hits.getOrNull(s.selected)?.pageIndex }
+    LaunchedEffect(search?.selected, hitPage) {
+        hitPage?.let { listState.scrollToItem(it.coerceIn(0, count - 1)) }
     }
     // Plain flag (not state): false when the gesture moved, lasted long or used several fingers, so it is not a tap.
     val tap = remember(session) { booleanArrayOf(true) }
@@ -299,18 +314,57 @@ private fun PdfPages(vm: ViewerViewModel, ready: ViewerState.Ready, onBack: () -
         }
 
         AnimatedVisibility(
-            visible = barsVisible,
+            visible = barsVisible || search != null,
             modifier = Modifier.align(Alignment.TopCenter),
             enter = fadeIn() + slideInVertically { -it },
             exit = fadeOut() + slideOutVertically { -it },
         ) {
-            ViewerTopBar(
-                title = ready.title,
-                night = night,
-                onBack = onBack,
-                onGoTo = { showGoTo = true },
-                onToggleNight = vm::toggleNightMode,
-            )
+            val s = search
+            if (s != null) {
+                SearchBar(
+                    state = s,
+                    onClose = vm::closeSearch,
+                    onSearch = vm::runSearch,
+                    onMove = vm::moveHit,
+                )
+            } else {
+                ViewerTopBar(
+                    title = ready.title,
+                    night = night,
+                    onBack = onBack,
+                    onGoTo = { showGoTo = true },
+                    onToggleNight = vm::toggleNightMode,
+                    actions = {
+                        IconButton(onClick = vm::openSearch) {
+                            Icon(Icons.Default.Search, contentDescription = "Buscar en el PDF")
+                        }
+                    },
+                    extraItems = { close ->
+                        DropdownMenuItem(
+                            text = { Text("Copiar texto de esta página") },
+                            onClick = {
+                                close()
+                                val page = currentPage
+                                scope.launch {
+                                    when (vm.copyPageText(page)) {
+                                        CopyResult.Copied -> Unit
+                                        CopyResult.Empty -> Toast.makeText(
+                                            context,
+                                            "Esta página no tiene texto (puede ser una imagen escaneada)",
+                                            Toast.LENGTH_LONG,
+                                        ).show()
+                                        CopyResult.Failed -> Toast.makeText(
+                                            context,
+                                            "No se pudo leer el texto de este PDF",
+                                            Toast.LENGTH_LONG,
+                                        ).show()
+                                    }
+                                }
+                            },
+                        )
+                    },
+                )
+            }
         }
 
         AnimatedVisibility(
@@ -421,6 +475,75 @@ private fun ViewerTopBar(
                     )
                     extraItems { menuOpen = false }
                 }
+            }
+        }
+    }
+}
+
+/** Barra de búsqueda (reemplaza a la barra superior) con su línea de estado. */
+@Composable
+private fun SearchBar(
+    state: SearchState,
+    onClose: () -> Unit,
+    onSearch: (String) -> Unit,
+    onMove: (Int) -> Unit,
+) {
+    var text by rememberSaveable { mutableStateOf(state.query) }
+    val focusRequester = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(Unit) { focusRequester.requestFocus() }
+    val hit = state.hits.getOrNull(state.selected)
+    Surface(
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
+        tonalElevation = 3.dp,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
+            Row(Modifier.heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onClose) {
+                    Icon(Icons.Default.Close, contentDescription = "Cerrar búsqueda")
+                }
+                TextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    singleLine = true,
+                    placeholder = { Text("Buscar en el documento") },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = {
+                        keyboard?.hide()
+                        onSearch(text)
+                    }),
+                    modifier = Modifier.weight(1f).focusRequester(focusRequester),
+                )
+                IconButton(onClick = { onMove(-1) }, enabled = state.hits.isNotEmpty()) {
+                    Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Anterior")
+                }
+                IconButton(onClick = { onMove(1) }, enabled = state.hits.isNotEmpty()) {
+                    Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Siguiente")
+                }
+            }
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                when {
+                    state.failed -> Text("No se pudo leer el texto de este PDF", style = MaterialTheme.typography.bodySmall)
+                    hit != null -> {
+                        Text(
+                            "${state.selected + 1} de ${state.hits.size}${if (state.running) "+" else ""} · pág. ${hit.pageIndex + 1}",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Text(
+                            hit.snippet,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    state.running -> {
+                        Text("Buscando…", style = MaterialTheme.typography.bodySmall)
+                        LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 4.dp))
+                    }
+                    state.query.isNotBlank() -> Text("Sin resultados", style = MaterialTheme.typography.bodySmall)
+                }
+                Spacer(Modifier.height(8.dp))
             }
         }
     }

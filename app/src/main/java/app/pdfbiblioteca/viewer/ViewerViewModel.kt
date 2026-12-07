@@ -1,6 +1,8 @@
 package app.pdfbiblioteca.viewer
 
 import android.app.Application
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentCallbacks2
 import android.content.res.Configuration
 import android.graphics.Bitmap
@@ -20,6 +22,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -31,6 +36,16 @@ sealed interface ViewerState {
     data class Ready(val session: PdfSession, val title: String, val initialPage: Int) : ViewerState
     data class Error(val error: OpenError) : ViewerState
 }
+
+data class SearchState(
+    val query: String = "",
+    val hits: List<SearchHit> = emptyList(),
+    val running: Boolean = false,
+    val selected: Int = -1,
+    val failed: Boolean = false,
+)
+
+enum class CopyResult { Copied, Empty, Failed }
 
 private data class PageKey(val sessionId: Int, val index: Int, val widthPx: Int)
 
@@ -68,6 +83,93 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
     private var currentUri: Uri? = null
     private var openJob: Job? = null
     private var saveJob: Job? = null
+
+    private var text: PdfText? = null
+    private var textUri: Uri? = null
+    private val textLock = Mutex()
+
+    private val _search = MutableStateFlow<SearchState?>(null)
+    val search: StateFlow<SearchState?> = _search.asStateFlow()
+    private var searchJob: Job? = null
+
+    /** Texto del documento actual (se abre la primera vez que se pide). null si no se puede leer. */
+    private suspend fun textForCurrent(): PdfText? = textLock.withLock {
+        val uri = currentUri ?: return@withLock null
+        if (textUri == uri) text?.let { return@withLock it }
+        closeText()
+        val opened = PdfText.open(getApplication(), uri) ?: return@withLock null
+        if (currentUri != uri) {
+            pdfApp.appScope.launch { opened.close() }
+            return@withLock null
+        }
+        text = opened
+        textUri = uri
+        opened
+    }
+
+    private fun closeText() {
+        val old = text ?: return
+        text = null
+        textUri = null
+        pdfApp.appScope.launch { old.close() }
+    }
+
+    fun openSearch() {
+        if (_search.value == null) _search.value = SearchState()
+    }
+
+    fun closeSearch() {
+        searchJob?.cancel()
+        searchJob = null
+        _search.value = null
+    }
+
+    fun runSearch(query: String) {
+        searchJob?.cancel()
+        _search.value = SearchState(query = query, running = true)
+        searchJob = viewModelScope.launch {
+            try {
+                val t = textForCurrent()
+                if (t == null) {
+                    _search.update { it?.copy(failed = true, running = false) }
+                    return@launch
+                }
+                t.search(query).collect { hit ->
+                    _search.update {
+                        it?.copy(hits = it.hits + hit, selected = if (it.selected < 0) 0 else it.selected)
+                    }
+                }
+                _search.update { it?.copy(running = false) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _search.update { it?.copy(failed = true, running = false) }
+            }
+        }
+    }
+
+    fun moveHit(delta: Int) {
+        _search.update {
+            if (it == null || it.hits.isEmpty()) it
+            else it.copy(selected = (it.selected + delta).mod(it.hits.size))
+        }
+    }
+
+    suspend fun copyPageText(page: Int): CopyResult {
+        val content = try {
+            textForCurrent()?.pageText(page)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        } ?: return CopyResult.Failed
+        if (content.isBlank()) return CopyResult.Empty
+        return withContext(Dispatchers.Main) {
+            val clipboard = getApplication<Application>().getSystemService(ClipboardManager::class.java)
+            clipboard.setPrimaryClip(ClipData.newPlainText("Página ${page + 1}", content.trim()))
+            CopyResult.Copied
+        }
+    }
 
     @Suppress("DEPRECATION")
     private val memoryCallbacks = object : ComponentCallbacks2 {
@@ -173,6 +275,8 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun leaveCurrent() {
+        closeSearch()
+        closeText()
         openJob?.cancel()
         openJob = null
         currentUri = null
@@ -220,6 +324,8 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        closeSearch()
+        closeText()
         current?.let { flushPage(it); it.close() }
         current = null
         parked.clear()
