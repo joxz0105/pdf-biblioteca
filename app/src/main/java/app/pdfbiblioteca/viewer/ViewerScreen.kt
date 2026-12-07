@@ -149,7 +149,9 @@ private fun PdfPages(vm: ViewerViewModel, ready: ViewerState.Ready, onBack: () -
     val count = session.pageCount
     val currentPage by remember(session) {
         derivedStateOf {
-            if (!listState.canScrollForward && count > 0) count - 1 else listState.firstVisibleItemIndex
+            // Al final del documento la última página no llega arriba: cuenta como actual. Solo con la lista ya medida.
+            val atEnd = listState.layoutInfo.totalItemsCount > 0 && !listState.canScrollForward
+            if (atEnd && count > 0) count - 1 else listState.firstVisibleItemIndex
         }
     }
     LaunchedEffect(session) {
