@@ -61,6 +61,20 @@ object PdfPages {
         }
     }
 
+    /**
+     * Comprueba que [src] se puede editar y devuelve su número de páginas (contadas por el árbol real, como
+     * [writeEdited]). Cifrado → [PageException] Protected; ilegible → Unreadable.
+     */
+    fun probe(src: File, tempDir: File): Int = load(src, tempDir).use { doc ->
+        try {
+            doc.pages.toList().size
+        } catch (e: IOException) {
+            throw PageException(PageError.Unreadable)
+        } catch (e: RuntimeException) {
+            throw PageException(PageError.Unreadable)
+        }
+    }
+
     private fun rebuild(doc: PDDocument, expectedCount: Int, pages: List<EditedPage>) {
         val originals = doc.pages.toList()
         if (originals.size != expectedCount) throw PageException(PageError.Unreadable)

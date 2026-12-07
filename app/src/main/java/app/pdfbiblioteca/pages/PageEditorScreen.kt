@@ -64,6 +64,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -318,6 +319,8 @@ private fun NameDialog(title: String, initial: String, confirmLabel: String, onC
     )
 }
 
+private const val EDGE_MAX_SPEED = 20f
+
 @Composable
 private fun PageGrid(vm: PageEditorViewModel, s: EditorState.Ready) {
     val gridState = rememberLazyGridState()
@@ -329,6 +332,53 @@ private fun PageGrid(vm: PageEditorViewModel, s: EditorState.Ready) {
     val edgePx = with(LocalDensity.current) { 48.dp.toPx() }
     val padPx = with(LocalDensity.current) { GRID_PADDING.toPx() }
     val navBottom = if (s.selection.isEmpty()) WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() else 0.dp
+
+    /** Busca el ítem bajo el dedo y, si es otro, mueve la página arrastrada ahí. Devuelve true si movió. Lo usan `onDrag` y el bucle de borde. */
+    val dragStep: () -> Boolean = step@{
+        val key = draggingKey ?: return@step false
+        val current = gridState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == key } ?: return@step false
+        val center = Offset(current.offset.x.toFloat(), current.offset.y.toFloat()) +
+            Offset(current.size.width / 2f, current.size.height / 2f) + dragDelta
+        val target = gridState.itemAtContent(center)
+        if (target == null || target.key == key) return@step false
+        // El LazyGrid ancla el scroll a la clave del primer ítem visible: se fija la posición para que no salte.
+        val first = gridState.firstVisibleItemIndex
+        if (current.index == first || target.index == first) {
+            gridState.requestScrollToItem(first, gridState.firstVisibleItemScrollOffset)
+        }
+        onDragMove(current.index, target.index)
+        // El ítem pasa al casillero del destino: se corrige el desplazamiento para que siga bajo el dedo.
+        dragDelta += Offset(
+            (current.offset.x - target.offset.x).toFloat(),
+            (current.offset.y - target.offset.y).toFloat(),
+        )
+        true
+    }
+
+    // Desplazamiento automático en el borde: corre cada cuadro mientras dura el arrastre, aunque el dedo esté quieto.
+    LaunchedEffect(draggingKey) {
+        if (draggingKey == null) return@LaunchedEffect
+        while (true) {
+            withFrameNanos { }
+            val key = draggingKey ?: break
+            if (dragStep()) continue // En un cuadro que movió una página no se desplaza.
+            val info = gridState.layoutInfo
+            val current = info.visibleItemsInfo.firstOrNull { it.key == key } ?: continue
+            val centerY = current.offset.y + current.size.height / 2f + dragDelta.y
+            val top = info.viewportStartOffset + edgePx
+            val bottom = info.viewportEndOffset - edgePx
+            val scroll = when {
+                centerY < top -> -EDGE_MAX_SPEED * ((top - centerY) / edgePx).coerceIn(0.1f, 1f)
+                centerY > bottom -> EDGE_MAX_SPEED * ((centerY - bottom) / edgePx).coerceIn(0.1f, 1f)
+                else -> 0f
+            }
+            if (scroll != 0f) {
+                val consumed = gridState.dispatchRawDelta(scroll)
+                // layoutInfo se actualiza tras medir: el siguiente cuadro vuelve a buscar el destino con el diseño nuevo.
+                dragDelta += Offset(0f, consumed)
+            }
+        }
+    }
 
     LazyVerticalGrid(
         columns = GridCells.Adaptive(104.dp),
@@ -349,36 +399,10 @@ private fun PageGrid(vm: PageEditorViewModel, s: EditorState.Ready) {
                         }
                     },
                     onDrag = { change, amount ->
-                        val key = draggingKey ?: return@detectDragGesturesAfterLongPress
-                        change.consume()
-                        dragDelta += amount
-                        val info = gridState.layoutInfo
-                        val current = info.visibleItemsInfo.firstOrNull { it.key == key } ?: return@detectDragGesturesAfterLongPress
-                        val center = Offset(current.offset.x.toFloat(), current.offset.y.toFloat()) +
-                            Offset(current.size.width / 2f, current.size.height / 2f) + dragDelta
-                        val target = gridState.itemAtContent(center)
-                        if (target != null && target.key != key) {
-                            // El LazyGrid ancla el scroll a la clave del primer ítem visible: se fija la posición para que no salte.
-                            val first = gridState.firstVisibleItemIndex
-                            if (current.index == first || target.index == first) {
-                                gridState.requestScrollToItem(first, gridState.firstVisibleItemScrollOffset)
-                            }
-                            onDragMove(current.index, target.index)
-                            // El ítem pasa al casillero del destino: se corrige el desplazamiento para que siga bajo el dedo.
-                            dragDelta += Offset(
-                                (current.offset.x - target.offset.x).toFloat(),
-                                (current.offset.y - target.offset.y).toFloat(),
-                            )
-                        }
-                        // Desplazamiento automático cerca de los bordes.
-                        val scroll = when {
-                            center.y < info.viewportStartOffset + edgePx -> -20f
-                            center.y > info.viewportEndOffset - edgePx -> 20f
-                            else -> 0f
-                        }
-                        if (scroll != 0f) {
-                            val consumed = gridState.dispatchRawDelta(scroll)
-                            dragDelta += Offset(0f, consumed)
+                        if (draggingKey != null) {
+                            change.consume()
+                            dragDelta += amount
+                            dragStep()
                         }
                     },
                     onDragEnd = { draggingKey = null; dragDelta = Offset.Zero },

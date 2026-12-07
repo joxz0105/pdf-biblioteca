@@ -183,6 +183,25 @@ class PdfPagesTest {
         expectError(PageError.Protected) { write(src, 1, listOf(EditedPage(0))) }
     }
 
+    @Test fun probe_cuentaPaginas() {
+        val src = pdf("p3.pdf", listOf("A", "B", "C"))
+        assertEquals(3, PdfPages.probe(src, tempDir))
+    }
+
+    @Test fun probe_protegido() {
+        val src = pdf("p.pdf", listOf("A1")) { doc ->
+            doc.protect(StandardProtectionPolicy("dueño", "", AccessPermission()).apply { encryptionKeyLength = 128 })
+        }
+        expectError(PageError.Protected) { PdfPages.probe(src, tempDir) }
+    }
+
+    @Test fun probe_conContrasenaDeApertura() {
+        val src = pdf("u.pdf", listOf("A1")) { doc ->
+            doc.protect(StandardProtectionPolicy("dueño", "abrir", AccessPermission()).apply { encryptionKeyLength = 128 })
+        }
+        expectError(PageError.Protected) { PdfPages.probe(src, tempDir) }
+    }
+
     @Test fun unir_enElOrdenDado() {
         val a = pdf("a.pdf", listOf("A1", "A2"))
         val b = pdf("b.pdf", listOf("B1"))

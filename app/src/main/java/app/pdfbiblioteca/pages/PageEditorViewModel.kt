@@ -8,9 +8,11 @@ import androidx.lifecycle.viewModelScope
 import app.pdfbiblioteca.PdfBibliotecaApp
 import app.pdfbiblioteca.files.FileStamp
 import app.pdfbiblioteca.library.Formatters
+import app.pdfbiblioteca.viewer.OpenError
 import app.pdfbiblioteca.viewer.OpenResult
 import app.pdfbiblioteca.viewer.PageSize
 import app.pdfbiblioteca.viewer.PdfSession
+import app.pdfbiblioteca.viewer.PdfText
 import app.pdfbiblioteca.viewer.SizedLruCache
 import app.pdfbiblioteca.viewer.userMessage
 import kotlinx.coroutines.CancellationException
@@ -78,21 +80,19 @@ class PageEditorViewModel(app: Application) : AndroidViewModel(app) {
         _state.value = EditorState.Loading
         openJob = viewModelScope.launch {
             val opened = withContext(NonCancellable) {
-                val pair = withContext(Dispatchers.IO) {
-                    val file = File(path)
-                    FileStamp.of(file) to PdfSession.open(pdfApp, Uri.fromFile(file))
-                }
+                val loaded = withContext(Dispatchers.IO) { load(path) }
                 if (!this@launch.isActive || this@PageEditorViewModel.path != path) {
-                    (pair.second as? OpenResult.Success)?.session?.close()
+                    (loaded.result as? OpenResult.Success)?.session?.close()
                     null
                 } else {
-                    pair
+                    loaded
                 }
             } ?: return@launch
-            val (fileStamp, result) = opened
-            when (result) {
-                is OpenResult.Success -> {
-                    stamp = fileStamp
+            val result = opened.result
+            when {
+                opened.refusal != null -> _state.value = EditorState.Error(opened.refusal)
+                result is OpenResult.Success -> {
+                    stamp = opened.stamp
                     session = result.session
                     val count = result.session.pageCount
                     _state.value = EditorState.Ready(
@@ -104,9 +104,31 @@ class PageEditorViewModel(app: Application) : AndroidViewModel(app) {
                         changed = false,
                     )
                 }
-                is OpenResult.Failure -> _state.value = EditorState.Error(result.error.userMessage)
+                result is OpenResult.Failure -> _state.value = EditorState.Error(
+                    if (result.error == OpenError.PasswordProtected) PageError.Protected.message else result.error.userMessage,
+                )
             }
         }
+    }
+
+    private class Loaded(val stamp: FileStamp, val result: OpenResult, val refusal: String?)
+
+    /** Abre el visor y comprueba con PdfBox que el archivo se podrá editar y guardar. Bloqueante (IO). */
+    private suspend fun load(path: String): Loaded {
+        val file = File(path)
+        val stampNow = FileStamp.of(file)
+        val probed = runCatching { PdfPages.probe(file, PdfText.tempDir(pdfApp).apply { mkdirs() }) }
+        val result = PdfSession.open(pdfApp, Uri.fromFile(file))
+        if (result !is OpenResult.Success) return Loaded(stampNow, result, null)
+        val failure = probed.exceptionOrNull()
+        val refusal = when {
+            failure is PageException -> failure.userMessage
+            failure != null -> PageError.Unreadable.message
+            probed.getOrNull() != result.session.pageCount -> PageError.Unreadable.message
+            else -> null
+        }
+        if (refusal != null) result.session.close()
+        return Loaded(stampNow, result, refusal)
     }
 
     fun close() {
