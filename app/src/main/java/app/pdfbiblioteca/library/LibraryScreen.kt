@@ -30,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.foundation.rememberScrollState
@@ -40,17 +41,20 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Tab
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.activity.compose.BackHandler
@@ -155,6 +159,16 @@ private fun LibraryContent(vm: LibraryViewModel, onOpen: (Document) -> Unit, onP
     val selection by vm.selection.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle(false)
     val collections by vm.collections.collectAsStateWithLifecycle()
+    val source by vm.source.collectAsStateWithLifecycle()
+    val favoritesCount by vm.favoritesCount.collectAsStateWithLifecycle()
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    var showNewCollection by remember { mutableStateOf(false) }
+    var showRenameCollection by remember { mutableStateOf(false) }
+    var showDeleteCollection by remember { mutableStateOf(false) }
+    // El nombre se lee de la lista (se actualiza al renombrar); la fuente solo guarda el id.
+    val collectionName = (source as? LibrarySource.Collection)?.let { src ->
+        collections.firstOrNull { it.id == src.id }?.name ?: src.name
+    }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
@@ -167,6 +181,9 @@ private fun LibraryContent(vm: LibraryViewModel, onOpen: (Document) -> Unit, onP
 
     LaunchedEffect(Unit) { vm.messages.collect { snackbar.showSnackbar(it) } }
     LaunchedEffect(docs) { docs?.let(vm::retainSelection) }
+    // El último declarado tiene prioridad: selección, luego menú, luego fuente.
+    BackHandler(enabled = source !is LibrarySource.Main) { vm.selectSource(LibrarySource.Main) }
+    BackHandler(enabled = drawerState.isOpen) { scope.launch { drawerState.close() } }
     BackHandler(enabled = selection.isNotEmpty()) { vm.clearSelection() }
 
     val trashLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
@@ -201,6 +218,7 @@ private fun LibraryContent(vm: LibraryViewModel, onOpen: (Document) -> Unit, onP
         onCopy = { pickerMode = "copy" },
         onDuplicate = vm::duplicate,
         onAddToCollection = { showCollections = true },
+        onRemoveFromCollection = if (source is LibrarySource.Collection) vm::removeSelectedFromCollection else null,
     )
 
     renameTarget?.let { doc ->
@@ -234,6 +252,53 @@ private fun LibraryContent(vm: LibraryViewModel, onOpen: (Document) -> Unit, onP
         )
     }
 
+    if (showNewCollection) {
+        CollectionNameDialog(
+            title = "Nueva colección",
+            confirmLabel = "Crear",
+            initial = "",
+            collections = collections,
+            excludeId = null,
+            onConfirm = vm::createCollection,
+            onDismiss = { showNewCollection = false },
+        )
+    }
+    if (showRenameCollection) {
+        val current = source as? LibrarySource.Collection
+        if (current != null) {
+            CollectionNameDialog(
+                title = "Renombrar colección",
+                confirmLabel = "Renombrar",
+                initial = collectionName.orEmpty(),
+                collections = collections,
+                excludeId = current.id,
+                onConfirm = vm::renameCurrentCollection,
+                onDismiss = { showRenameCollection = false },
+            )
+        }
+    }
+    if (showDeleteCollection) {
+        DeleteCollectionDialog(onConfirm = vm::deleteCurrentCollection, onDismiss = { showDeleteCollection = false })
+    }
+
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        drawerContent = {
+            LibraryDrawerSheet(
+                source = source,
+                collections = collections,
+                favoritesCount = favoritesCount,
+                onSelect = {
+                    vm.selectSource(it)
+                    scope.launch { drawerState.close() }
+                },
+                onNewCollection = {
+                    scope.launch { drawerState.close() }
+                    showNewCollection = true
+                },
+            )
+        },
+    ) {
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
@@ -243,7 +308,10 @@ private fun LibraryContent(vm: LibraryViewModel, onOpen: (Document) -> Unit, onP
                     if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 }
             } else Column(Modifier.statusBarsPadding()) {
-                Row(Modifier.padding(start = 12.dp, end = 4.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.padding(start = 4.dp, end = 4.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { scope.launch { drawerState.open() } }) {
+                        Icon(Icons.Default.Menu, contentDescription = "Menú")
+                    }
                     OutlinedTextField(
                         value = query,
                         onValueChange = vm::setQuery,
@@ -262,7 +330,14 @@ private fun LibraryContent(vm: LibraryViewModel, onOpen: (Document) -> Unit, onP
                     )
                     LibraryMenu(sort = sort, onSort = vm::setSort, onPick = onPick)
                 }
-                if (query.isBlank()) {
+                if (query.isBlank() && source !is LibrarySource.Main) {
+                    SourceTitleRow(
+                        title = if (source is LibrarySource.Favorites) "Favoritos" else collectionName.orEmpty(),
+                        isCollection = source is LibrarySource.Collection,
+                        onRename = { showRenameCollection = true },
+                        onDelete = { showDeleteCollection = true },
+                    )
+                } else if (query.isBlank()) {
                     PrimaryTabRow(selectedTabIndex = tab.ordinal) {
                         LibraryTab.entries.forEach { t ->
                             Tab(selected = t == tab, onClick = { vm.selectTab(t) }, text = { Text(t.label) })
@@ -282,12 +357,15 @@ private fun LibraryContent(vm: LibraryViewModel, onOpen: (Document) -> Unit, onP
                 modifier = Modifier.padding(padding),
                 text = when {
                     query.isNotBlank() -> "No hay PDFs que coincidan con \"$query\"."
+                    source is LibrarySource.Favorites -> "Aún no tienes favoritos. Mantén presionado un PDF y toca ♥."
+                    source is LibrarySource.Collection ->
+                        "Esta colección está vacía. Mantén presionado un PDF y elige «Agregar a colección»."
                     tab == LibraryTab.Recent -> "Aún no has abierto ningún PDF."
                     tab == LibraryTab.New -> "No hay PDFs nuevos en los últimos 7 días."
                     syncing -> "Buscando PDFs en el teléfono…"
                     else -> "No se encontraron PDFs en el teléfono."
                 },
-                action = if (query.isBlank() && tab == LibraryTab.Recent) ("Ver todos" to { vm.selectTab(LibraryTab.All) }) else null,
+                action = if (query.isBlank() && source is LibrarySource.Main && tab == LibraryTab.Recent) ("Ver todos" to { vm.selectTab(LibraryTab.All) }) else null,
             )
             else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = padding) {
                 items(list, key = { it.id }) { doc ->
@@ -303,6 +381,7 @@ private fun LibraryContent(vm: LibraryViewModel, onOpen: (Document) -> Unit, onP
                 }
             }
         }
+    }
     }
 }
 

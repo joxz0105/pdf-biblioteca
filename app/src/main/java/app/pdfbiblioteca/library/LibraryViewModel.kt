@@ -30,11 +30,29 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 enum class LibraryTab(val label: String) { Recent("Recientes"), New("Nuevos"), All("Todos") }
+
+sealed interface LibrarySource {
+    data object Main : LibrarySource
+    data object Favorites : LibrarySource
+    data class Collection(val id: Long, val name: String) : LibrarySource
+}
+
+/** Error de validación del nombre de una colección, o null si es válido. [excludeId] es la colección que se está renombrando. */
+fun collectionNameError(name: String, existing: List<CollectionWithCount>, excludeId: Long? = null): String? {
+    val clean = name.trim()
+    return when {
+        clean.isEmpty() -> "Escribe un nombre."
+        existing.any { it.id != excludeId && it.name.trim().equals(clean, ignoreCase = true) } ->
+            "Ya existe una colección con ese nombre."
+        else -> null
+    }
+}
 
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 class LibraryViewModel(app: Application) : AndroidViewModel(app) {
@@ -54,16 +72,21 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     private val _sort = MutableStateFlow(SortOrder.Name)
     val sort: StateFlow<SortOrder> = _sort.asStateFlow()
 
+    private val _source = MutableStateFlow<LibrarySource>(LibrarySource.Main)
+    val source: StateFlow<LibrarySource> = _source.asStateFlow()
+
     private val _syncing = MutableStateFlow(false)
     val syncing: StateFlow<Boolean> = _syncing.asStateFlow()
 
     /** null = cargando. */
     val documents: StateFlow<List<Document>?> =
-        combine(_hasPermission, _tab, _query, _sort) { perm, tab, q, sort -> Quad(perm, tab, q, sort) }
-            .flatMapLatest { (perm, tab, q, sort) ->
+        combine(_hasPermission, _tab, _query, _sort, _source) { perm, tab, q, sort, source -> Params(perm, tab, q, sort, source) }
+            .flatMapLatest { (perm, tab, q, sort, source) ->
                 when {
                     !perm -> flowOf(emptyList())
                     q.isNotBlank() -> repo.search(q)
+                    source is LibrarySource.Favorites -> repo.favorites()
+                    source is LibrarySource.Collection -> repo.collectionDocuments(source.id)
                     tab == LibraryTab.Recent -> repo.recents()
                     tab == LibraryTab.New -> repo.newOnes()
                     else -> repo.all(sort)
@@ -94,7 +117,20 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     val collections: StateFlow<List<CollectionWithCount>> =
         repo.collections().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    val favoritesCount: StateFlow<Int> =
+        repo.favorites().map { it.size }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+
     init {
+        // Si la colección mostrada deja de existir (borrada), se vuelve a la biblioteca.
+        viewModelScope.launch {
+            repo.collections().collect { list ->
+                val current = _source.value
+                if (current is LibrarySource.Collection && list.none { it.id == current.id }) {
+                    _source.value = LibrarySource.Main
+                    clearSelection()
+                }
+            }
+        }
         viewModelScope.launch {
             _hasPermission.collectLatest { granted ->
                 if (granted) {
@@ -115,6 +151,53 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     fun selectTab(tab: LibraryTab) {
         _tab.value = tab
         if (tab == LibraryTab.New) repo.markNewTabSeen()
+    }
+
+    /** Cambia la fuente de la lista; limpia la selección y la búsqueda (que es global). */
+    fun selectSource(source: LibrarySource) {
+        _source.value = source
+        _query.value = ""
+        clearSelection()
+    }
+
+    fun createCollection(name: String) {
+        val clean = name.trim()
+        viewModelScope.launch {
+            if (collectionNameError(clean, repo.collections().first()) != null) return@launch
+            repo.createCollection(clean)
+            _messages.send("Colección creada")
+        }
+    }
+
+    fun renameCurrentCollection(name: String) {
+        val current = _source.value as? LibrarySource.Collection ?: return
+        val clean = name.trim()
+        viewModelScope.launch {
+            if (collectionNameError(clean, repo.collections().first(), current.id) != null) return@launch
+            repo.renameCollection(current.id, clean)
+        }
+    }
+
+    fun deleteCurrentCollection() {
+        val current = _source.value as? LibrarySource.Collection ?: return
+        selectSource(LibrarySource.Main)
+        viewModelScope.launch {
+            repo.deleteCollection(current.id)
+            _messages.send("Colección borrada")
+        }
+    }
+
+    /** Quita la selección de la colección mostrada; no toca los archivos. */
+    fun removeSelectedFromCollection() {
+        val current = _source.value as? LibrarySource.Collection ?: return
+        val ids = _selection.value.toList()
+        if (ids.isEmpty()) return
+        val name = collections.value.firstOrNull { it.id == current.id }?.name ?: current.name
+        clearSelection()
+        viewModelScope.launch {
+            repo.removeFromCollection(current.id, ids)
+            _messages.send(if (ids.size == 1) "Quitado de «$name»" else "${ids.size} quitados de «$name»")
+        }
     }
 
     fun setQuery(text: String) { _query.value = text }
@@ -314,5 +397,11 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         const val TAG = "LibraryViewModel"
     }
 
-    private data class Quad(val perm: Boolean, val tab: LibraryTab, val q: String, val sort: SortOrder)
+    private data class Params(
+        val perm: Boolean,
+        val tab: LibraryTab,
+        val q: String,
+        val sort: SortOrder,
+        val source: LibrarySource,
+    )
 }

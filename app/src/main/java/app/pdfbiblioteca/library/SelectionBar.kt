@@ -38,6 +38,8 @@ class SelectionActions(
     val onCopy: () -> Unit,
     val onDuplicate: () -> Unit,
     val onAddToCollection: () -> Unit,
+    /** Solo dentro de una colección. */
+    val onRemoveFromCollection: (() -> Unit)? = null,
 )
 
 @Composable
@@ -75,6 +77,9 @@ fun SelectionBar(count: Int, allFavorite: Boolean, actions: SelectionActions) {
                         text = { Text("Agregar a colección…") },
                         onClick = { open = false; actions.onAddToCollection() },
                     )
+                    actions.onRemoveFromCollection?.let { remove ->
+                        DropdownMenuItem(text = { Text("Quitar de esta colección") }, onClick = { open = false; remove() })
+                    }
                 }
             }
         }
