@@ -29,7 +29,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyGridItemInfo
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -44,6 +44,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -88,6 +89,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import app.pdfbiblioteca.files.FileNames
 import kotlinx.coroutines.launch
 
+private val GRID_PADDING = 8.dp
+
 private sealed interface EditorDialog {
     data object Discard : EditorDialog
     data object Save : EditorDialog
@@ -95,7 +98,10 @@ private sealed interface EditorDialog {
     data class Extract(val proposed: String, val count: Int) : EditorDialog
 }
 
-private fun LazyGridState.itemAt(p: Offset): LazyGridItemInfo? = layoutInfo.visibleItemsInfo.firstOrNull {
+/** [p] está en coordenadas de la cuadrícula; los offsets de los ítems no incluyen el contentPadding, así que se resta [pad] (inicio y arriba). */
+private fun LazyGridState.itemAt(p: Offset, pad: Float): LazyGridItemInfo? = itemAtContent(Offset(p.x - pad, p.y - pad))
+
+private fun LazyGridState.itemAtContent(p: Offset): LazyGridItemInfo? = layoutInfo.visibleItemsInfo.firstOrNull {
     p.x >= it.offset.x && p.x < it.offset.x + it.size.width && p.y >= it.offset.y && p.y < it.offset.y + it.size.height
 }
 
@@ -111,7 +117,8 @@ fun PageEditorScreen(path: String, onClose: () -> Unit, onSaved: (String) -> Uni
     var dialog by remember { mutableStateOf<EditorDialog?>(null) }
 
     LaunchedEffect(path) { vm.open(path) }
-    LaunchedEffect(Unit) { vm.saved.collect { vm.close(); onSaved(it) } }
+    val currentOnSaved by rememberUpdatedState(onSaved)
+    LaunchedEffect(Unit) { vm.saved.collect { vm.close(); currentOnSaved(it) } }
     LaunchedEffect(Unit) { vm.messages.collect { snackbar.showSnackbar(it) } }
 
     val exit = { vm.close(); onClose() }
@@ -231,6 +238,7 @@ fun PageEditorScreen(path: String, onClose: () -> Unit, onSaved: (String) -> Uni
                 Column {
                     ListItem(
                         modifier = Modifier.clickable { dialog = null; vm.replaceOriginal() },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                         headlineContent = { Text("Reemplazar original") },
                         supportingContent = { Text("El archivo se cambia por esta versión.") },
                     )
@@ -238,6 +246,7 @@ fun PageEditorScreen(path: String, onClose: () -> Unit, onSaved: (String) -> Uni
                         modifier = Modifier.clickable {
                             scope.launch { dialog = EditorDialog.SaveAsNew(vm.freeName("editado")) }
                         },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                         headlineContent = { Text("Guardar como nuevo") },
                         supportingContent = { Text("El original queda como está.") },
                     )
@@ -318,21 +327,22 @@ private fun PageGrid(vm: PageEditorViewModel, s: EditorState.Ready) {
     var draggingKey by remember { mutableStateOf<Int?>(null) }
     var dragDelta by remember { mutableStateOf(Offset.Zero) }
     val edgePx = with(LocalDensity.current) { 48.dp.toPx() }
+    val padPx = with(LocalDensity.current) { GRID_PADDING.toPx() }
     val navBottom = if (s.selection.isEmpty()) WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() else 0.dp
 
     LazyVerticalGrid(
         columns = GridCells.Adaptive(104.dp),
         state = gridState,
-        contentPadding = PaddingValues(start = 8.dp, top = 8.dp, end = 8.dp, bottom = 8.dp + navBottom),
+        contentPadding = PaddingValues(start = GRID_PADDING, top = GRID_PADDING, end = GRID_PADDING, bottom = GRID_PADDING + navBottom),
         modifier = Modifier
             .fillMaxSize()
             .pointerInput(Unit) {
-                detectTapGestures(onTap = { gridState.itemAt(it)?.let { item -> onToggle(item.key as Int) } })
+                detectTapGestures(onTap = { gridState.itemAt(it, padPx)?.let { item -> onToggle(item.key as Int) } })
             }
             .pointerInput(Unit) {
                 detectDragGesturesAfterLongPress(
                     onDragStart = { p ->
-                        gridState.itemAt(p)?.let {
+                        gridState.itemAt(p, padPx)?.let {
                             draggingKey = it.key as Int
                             dragDelta = Offset.Zero
                             onBeginDrag()
@@ -346,8 +356,13 @@ private fun PageGrid(vm: PageEditorViewModel, s: EditorState.Ready) {
                         val current = info.visibleItemsInfo.firstOrNull { it.key == key } ?: return@detectDragGesturesAfterLongPress
                         val center = Offset(current.offset.x.toFloat(), current.offset.y.toFloat()) +
                             Offset(current.size.width / 2f, current.size.height / 2f) + dragDelta
-                        val target = gridState.itemAt(center)
+                        val target = gridState.itemAtContent(center)
                         if (target != null && target.key != key) {
+                            // El LazyGrid ancla el scroll a la clave del primer ítem visible: se fija la posición para que no salte.
+                            val first = gridState.firstVisibleItemIndex
+                            if (current.index == first || target.index == first) {
+                                gridState.requestScrollToItem(first, gridState.firstVisibleItemScrollOffset)
+                            }
                             onDragMove(current.index, target.index)
                             // El ítem pasa al casillero del destino: se corrige el desplazamiento para que siga bajo el dedo.
                             dragDelta += Offset(
@@ -371,7 +386,7 @@ private fun PageGrid(vm: PageEditorViewModel, s: EditorState.Ready) {
                 )
             },
     ) {
-        items(s.pages, key = { it.source }) { page ->
+        itemsIndexed(s.pages, key = { _, p -> p.source }) { index, page ->
             val dragging = draggingKey == page.source
             val cellModifier = if (dragging) {
                 Modifier.zIndex(1f).graphicsLayer {
@@ -383,7 +398,7 @@ private fun PageGrid(vm: PageEditorViewModel, s: EditorState.Ready) {
             } else {
                 Modifier.animateItem()
             }
-            val position = s.pages.indexOf(page) + 1
+            val position = index + 1
             PageCell(vm, page, position, page.source in s.selection, cellModifier)
         }
     }

@@ -64,6 +64,7 @@ class PageEditorViewModel(app: Application) : AndroidViewModel(app) {
     private var stamp: FileStamp? = null
     private var session: PdfSession? = null
     private var openJob: Job? = null
+    private var sessionId = 0
     private val undoStack = ArrayDeque<List<EditedPage>>()
 
     private val cache = SizedLruCache<Pair<Int, Int>, Bitmap>(Runtime.getRuntime().maxMemory() / 8) {
@@ -109,6 +110,8 @@ class PageEditorViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun close() {
+        sessionId++
+        _busy.value = null
         openJob?.cancel()
         openJob = null
         session?.close()
@@ -225,10 +228,10 @@ class PageEditorViewModel(app: Application) : AndroidViewModel(app) {
         val r = ready() ?: return
         val p = path ?: return
         val st = stamp ?: return
-        runJob("Guardando…") {
+        runJob("Guardando…") { current ->
             when (val res = pageJobs.replace(p, st, r.originalCount, r.pages)) {
-                is JobResult.Ok -> _saved.trySend(p)
-                is JobResult.Failed -> _messages.trySend(res.message)
+                is JobResult.Ok -> if (current()) _saved.trySend(p)
+                is JobResult.Failed -> if (current()) _messages.trySend(res.message)
             }
         }
     }
@@ -236,10 +239,10 @@ class PageEditorViewModel(app: Application) : AndroidViewModel(app) {
     fun saveAsNew(name: String) {
         val r = ready() ?: return
         val p = path ?: return
-        runJob("Guardando…") {
+        runJob("Guardando…") { current ->
             when (val res = pageJobs.saveAsNew(p, r.originalCount, r.pages, name)) {
-                is JobResult.Ok -> _saved.trySend(res.path)
-                is JobResult.Failed -> _messages.trySend(res.message)
+                is JobResult.Ok -> if (current()) _saved.trySend(res.path)
+                is JobResult.Failed -> if (current()) _messages.trySend(res.message)
             }
         }
     }
@@ -248,25 +251,27 @@ class PageEditorViewModel(app: Application) : AndroidViewModel(app) {
         val r = ready() ?: return
         val p = path ?: return
         if (r.selection.isEmpty()) return
-        runJob("Extrayendo…") {
+        runJob("Extrayendo…") { current ->
             when (val res = pageJobs.saveAsNew(p, r.originalCount, PageEdits.only(r.pages, r.selection), name)) {
-                is JobResult.Ok -> {
+                is JobResult.Ok -> if (current()) {
                     _messages.trySend("Se creó «${File(res.path).name}»")
                     clearSelection()
                 }
-                is JobResult.Failed -> _messages.trySend(res.message)
+                is JobResult.Failed -> if (current()) _messages.trySend(res.message)
             }
         }
     }
 
-    private fun runJob(label: String, block: suspend () -> Unit) {
+    /** [block] recibe `current()`: false si la sesión de edición cambió mientras corría el trabajo (se ignora el resultado). */
+    private fun runJob(label: String, block: suspend (current: () -> Boolean) -> Unit) {
         if (_busy.value != null) return
         _busy.value = label
+        val id = sessionId
         viewModelScope.launch {
             try {
-                block()
+                block { sessionId == id }
             } finally {
-                _busy.value = null
+                if (sessionId == id) _busy.value = null
             }
         }
     }
