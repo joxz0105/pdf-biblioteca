@@ -17,15 +17,14 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.Closeable
+import java.io.File
 
 data class SearchHit(val pageIndex: Int, val snippet: String)
 
 /** Texto de un PDF con PdfBox. Un `PDDocument` no es thread-safe: todo acceso pasa por `lock`. */
-class PdfText private constructor(private val doc: PDDocument) : Closeable {
+class PdfText private constructor(private val doc: PDDocument, val pageCount: Int) : Closeable {
     private val lock = Mutex()
     private var closed = false
-
-    val pageCount: Int get() = doc.numberOfPages
 
     suspend fun pageText(index: Int): String = withContext(Dispatchers.IO) {
         lock.withLock { extract(index) }
@@ -61,11 +60,21 @@ class PdfText private constructor(private val doc: PDDocument) : Closeable {
     }
 
     companion object {
+        /** Carpeta de archivos temporales de PdfBox (se limpia al arrancar la app). */
+        fun tempDir(context: Context): File = File(context.cacheDir, "pdfbox")
+
         /** null si no se puede leer (dañado, protegido, sin permiso). */
         suspend fun open(context: Context, uri: Uri): PdfText? = withContext(Dispatchers.IO) {
             try {
+                val dir = tempDir(context).apply { mkdirs() }
                 context.contentResolver.openInputStream(uri)?.use { input ->
-                    PdfText(PDDocument.load(input, MemoryUsageSetting.setupTempFileOnly()))
+                    val doc = PDDocument.load(input, MemoryUsageSetting.setupTempFileOnly().setTempDir(dir))
+                    try {
+                        PdfText(doc, doc.numberOfPages)
+                    } catch (e: Throwable) {
+                        runCatching { doc.close() }
+                        throw e
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e

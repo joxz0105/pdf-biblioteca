@@ -8,6 +8,7 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.pdfbiblioteca.PdfBibliotecaApp
@@ -18,15 +19,17 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.Closeable
 
@@ -43,6 +46,8 @@ data class SearchState(
     val running: Boolean = false,
     val selected: Int = -1,
     val failed: Boolean = false,
+    /** Sube con cada selección para que Anterior/Siguiente vuelvan a desplazar aunque haya un solo resultado. */
+    val jump: Int = 0,
 )
 
 enum class CopyResult { Copied, Empty, Failed }
@@ -97,9 +102,11 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
         val uri = currentUri ?: return@withLock null
         if (textUri == uri) text?.let { return@withLock it }
         closeText()
-        val opened = PdfText.open(getApplication(), uri) ?: return@withLock null
-        if (currentUri != uri) {
+        // NonCancellable: si no, withContext descartaría un PdfText ya abierto sin cerrarlo.
+        val opened = withContext(NonCancellable) { PdfText.open(getApplication(), uri) } ?: return@withLock null
+        if (currentUri != uri || !currentCoroutineContext().isActive) {
             pdfApp.appScope.launch { opened.close() }
+            currentCoroutineContext().ensureActive()
             return@withLock null
         }
         text = opened
@@ -126,6 +133,10 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
 
     fun runSearch(query: String) {
         searchJob?.cancel()
+        if (query.isBlank()) {
+            _search.value = SearchState(query = query)
+            return
+        }
         _search.value = SearchState(query = query, running = true)
         searchJob = viewModelScope.launch {
             try {
@@ -136,13 +147,19 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 t.search(query).collect { hit ->
                     _search.update {
-                        it?.copy(hits = it.hits + hit, selected = if (it.selected < 0) 0 else it.selected)
+                        it?.copy(
+                            hits = it.hits + hit,
+                            selected = if (it.selected < 0) 0 else it.selected,
+                            jump = if (it.selected < 0) it.jump + 1 else it.jump,
+                        )
                     }
                 }
                 _search.update { it?.copy(running = false) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                _search.update { it?.copy(failed = true, running = false) }
+            } catch (e: OutOfMemoryError) {
                 _search.update { it?.copy(failed = true, running = false) }
             }
         }
@@ -151,7 +168,7 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
     fun moveHit(delta: Int) {
         _search.update {
             if (it == null || it.hits.isEmpty()) it
-            else it.copy(selected = (it.selected + delta).mod(it.hits.size))
+            else it.copy(selected = (it.selected + delta).mod(it.hits.size), jump = it.jump + 1)
         }
     }
 
@@ -162,12 +179,18 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
             throw e
         } catch (e: Exception) {
             null
+        } catch (e: OutOfMemoryError) {
+            null
         } ?: return CopyResult.Failed
         if (content.isBlank()) return CopyResult.Empty
         return withContext(Dispatchers.Main) {
             val clipboard = getApplication<Application>().getSystemService(ClipboardManager::class.java)
-            clipboard.setPrimaryClip(ClipData.newPlainText("Página ${page + 1}", content.trim()))
-            CopyResult.Copied
+            try {
+                clipboard.setPrimaryClip(ClipData.newPlainText("Página ${page + 1}", content.trim()))
+                CopyResult.Copied
+            } catch (e: Exception) {
+                CopyResult.Failed
+            }
         }
     }
 
@@ -242,7 +265,13 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
         saveJob?.cancel()
         saveJob = viewModelScope.launch {
             delay(SAVE_DELAY_MS)
-            library.saveLastPage(id, page)
+            try {
+                library.saveLastPage(id, page)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "No se pudo guardar la página", e)
+            }
         }
     }
 
@@ -334,6 +363,7 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private companion object {
+        const val TAG = "ViewerViewModel"
         const val SAVE_DELAY_MS = 600L
     }
 }

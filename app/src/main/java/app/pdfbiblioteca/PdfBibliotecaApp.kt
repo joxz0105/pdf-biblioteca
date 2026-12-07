@@ -6,16 +6,20 @@ import app.pdfbiblioteca.library.LibraryPrefs
 import app.pdfbiblioteca.library.LibraryRepository
 import app.pdfbiblioteca.library.MediaStoreScanner
 import app.pdfbiblioteca.library.ThumbnailStore
+import app.pdfbiblioteca.viewer.PdfText
 import app.pdfbiblioteca.viewer.ViewerPrefs
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 class PdfBibliotecaApp : Application() {
     override fun onCreate() {
         super.onCreate()
         PDFBoxResourceLoader.init(applicationContext)
+        // Restos de un proceso que murió con un PDF abierto.
+        appScope.launch { runCatching { PdfText.tempDir(applicationContext).listFiles()?.forEach { it.deleteRecursively() } } }
     }
 
     val library: LibraryRepository by lazy {

@@ -2,6 +2,7 @@ package app.pdfbiblioteca.viewer
 
 import android.app.Application
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -51,8 +52,8 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -61,13 +62,13 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.TextField
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -102,7 +103,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import android.widget.Toast
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.flow.collectLatest
@@ -128,7 +128,7 @@ fun ViewerScreen(uri: Uri, onBack: () -> Unit) {
             CircularProgressIndicator()
         }
         is ViewerState.Error -> ErrorView(s.error, back)
-        is ViewerState.Ready -> PdfPages(vm, s, back)
+        is ViewerState.Ready -> PdfPages(vm, s, search, back)
     }
 }
 
@@ -146,7 +146,7 @@ private fun ErrorView(error: OpenError, onBack: () -> Unit) {
 }
 
 @Composable
-private fun PdfPages(vm: ViewerViewModel, ready: ViewerState.Ready, onBack: () -> Unit) {
+private fun PdfPages(vm: ViewerViewModel, ready: ViewerState.Ready, search: SearchState?, onBack: () -> Unit) {
     val session = ready.session
     val listState = rememberSaveable(session, saver = LazyListState.Saver) {
         LazyListState(firstVisibleItemIndex = ready.initialPage)
@@ -166,10 +166,9 @@ private fun PdfPages(vm: ViewerViewModel, ready: ViewerState.Ready, onBack: () -
     LaunchedEffect(session) {
         snapshotFlow { currentPage }.distinctUntilChanged().collect { vm.onPageChanged(session, it) }
     }
-    val search by vm.search.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val hitPage = search?.let { s -> s.hits.getOrNull(s.selected)?.pageIndex }
-    LaunchedEffect(search?.selected, hitPage) {
+    LaunchedEffect(search?.selected, search?.jump, hitPage) {
         hitPage?.let { listState.scrollToItem(it.coerceIn(0, count - 1)) }
     }
     // Plain flag (not state): false when the gesture moved, lasted long or used several fingers, so it is not a tap.

@@ -54,6 +54,11 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true }
+    packaging {
+        resources {
+            excludes += listOf("org/bouncycastle/pqc/**", "org/bouncycastle/x509/*.properties")
+        }
+    }
     testOptions { unitTests.isIncludeAndroidResources = true }
 }
 
