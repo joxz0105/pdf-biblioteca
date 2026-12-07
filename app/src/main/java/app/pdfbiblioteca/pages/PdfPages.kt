@@ -8,9 +8,13 @@ import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.multipdf.PDFMergerUtility
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
+import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineItem
+import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineNode
 import java.io.File
 import java.io.IOException
 import java.io.OutputStream
+import java.util.Collections
+import java.util.IdentityHashMap
 
 enum class PageError(val message: String) {
     Protected("Este PDF está protegido: no se pueden editar sus páginas."),
@@ -27,35 +31,104 @@ object PdfPages {
     /** Atributos que una página puede heredar de sus nodos padre en el árbol de páginas. */
     private val INHERITABLE = listOf(COSName.RESOURCES, COSName.MEDIA_BOX, COSName.CROP_BOX, COSName.ROTATE)
 
+    /** Lo que se le quita a una página quitada para que, aunque algo la referencie, no arrastre datos. */
+    private val DROPPED_KEYS = listOf(COSName.CONTENTS, COSName.RESOURCES, COSName.ANNOTS, COSName.getPDFName("Thumb"), COSName.getPDFName("B"), COSName.PARENT)
+
     /**
      * Escribe en [out] el PDF [src] con las páginas de [pages], en ese orden y con ese giro extra.
      * [expectedCount] es el número de páginas que vio el editor (PdfRenderer); si PdfBox cuenta otro, el archivo
      * no se entiende igual y no se toca. El árbol de páginas se rehace plano bajo la raíz, después de copiar a
-     * cada página lo que heredaba (recursos, tamaño, giro) de nodos intermedios.
+     * cada página lo que heredaba (recursos, tamaño, giro) de nodos intermedios. Las páginas quitadas se vacían
+     * y se podan marcadores, estructura etiquetada y campos de formulario que apuntaban a ellas.
+     * Un fallo al leer se traduce a [PageException]; un fallo de escritura en [out] se propaga tal cual.
+     * PdfBox cierra [out] al guardar.
      */
     fun writeEdited(src: File, expectedCount: Int, pages: List<EditedPage>, out: OutputStream, tempDir: File) {
         require(pages.isNotEmpty()) { "Un PDF necesita al menos una página" }
         require(pages.map { it.source }.toSet().size == pages.size) { "Páginas repetidas" }
+        require(pages.all { it.rotation % 90 == 0 }) { "El giro debe ser múltiplo de 90" }
         load(src, tempDir).use { doc ->
-            if (doc.numberOfPages != expectedCount) throw PageException(PageError.Unreadable)
-            val originals = (0 until expectedCount).map { doc.getPage(it) }
-            for (page in originals) materializeInherited(page.cosObject)
-            val root = doc.documentCatalog.cosObject.getDictionaryObject(COSName.PAGES) as? COSDictionary
-                ?: throw PageException(PageError.Unreadable)
-            val kids = COSArray()
-            for (p in pages) {
-                val page = originals.getOrNull(p.source) ?: throw PageException(PageError.Unreadable)
-                if (p.rotation != 0) page.rotation = (page.rotation + p.rotation).mod(360)
-                page.cosObject.setItem(COSName.PARENT, root)
-                kids.add(page.cosObject)
+            try {
+                rebuild(doc, expectedCount, pages)
+            } catch (e: IOException) {
+                throw PageException(PageError.Unreadable)
+            } catch (e: RuntimeException) {
+                throw PageException(PageError.Unreadable)
             }
-            root.setItem(COSName.KIDS, kids)
-            root.setInt(COSName.COUNT, pages.size)
             doc.save(out)
         }
     }
 
-    /** Une [sources] en ese orden y escribe el resultado en [out]. Devuelve el número de páginas. */
+    private fun rebuild(doc: PDDocument, expectedCount: Int, pages: List<EditedPage>) {
+        val originals = doc.pages.toList()
+        if (originals.size != expectedCount) throw PageException(PageError.Unreadable)
+        for (page in originals) materializeInherited(page.cosObject)
+        val catalog = doc.documentCatalog.cosObject
+        val root = catalog.getDictionaryObject(COSName.PAGES) as? COSDictionary
+            ?: throw PageException(PageError.Unreadable)
+        val kids = COSArray()
+        for (p in pages) {
+            val page = originals.getOrNull(p.source) ?: throw PageException(PageError.Unreadable)
+            if (p.rotation != 0) page.rotation = (page.rotation + p.rotation).mod(360)
+            page.cosObject.setItem(COSName.PARENT, root)
+            kids.add(page.cosObject)
+        }
+        root.setItem(COSName.KIDS, kids)
+        root.setInt(COSName.COUNT, pages.size)
+
+        val kept = pages.map { it.source }.toSet()
+        val dropped = originals.filterIndexed { i, _ -> i !in kept }.map { it.cosObject }
+        if (dropped.isNotEmpty()) {
+            val droppedIds = Collections.newSetFromMap(IdentityHashMap<COSBase, Boolean>()).apply { addAll(dropped) }
+            pruneOutline(doc, droppedIds)
+            catalog.removeItem(COSName.STRUCT_TREE_ROOT)
+            catalog.removeItem(COSName.MARK_INFO)
+            pruneForm(doc, droppedIds)
+            for (d in dropped) for (key in DROPPED_KEYS) d.removeItem(key)
+        }
+        if (pages.map { it.source } != (0 until expectedCount).toList()) catalog.removeItem(COSName.getPDFName("PageLabels"))
+    }
+
+    private fun pruneOutline(doc: PDDocument, droppedIds: MutableSet<COSBase>) {
+        val outline = doc.documentCatalog.documentOutline ?: return
+        pruneChildren(doc, outline, droppedIds)
+        if (outline.firstChild == null) doc.documentCatalog.cosObject.removeItem(COSName.OUTLINES)
+    }
+
+    private fun pruneChildren(doc: PDDocument, node: PDOutlineNode, droppedIds: MutableSet<COSBase>) {
+        val keep = ArrayList<PDOutlineItem>()
+        for (child in node.children()) {
+            val target = runCatching { child.findDestinationPage(doc) }.getOrNull()
+            if (target == null || target.cosObject !in droppedIds) keep += child
+        }
+        node.cosObject.removeItem(COSName.FIRST)
+        node.cosObject.removeItem(COSName.LAST)
+        node.cosObject.removeItem(COSName.COUNT)
+        for (child in keep) {
+            child.cosObject.removeItem(COSName.NEXT)
+            child.cosObject.removeItem(COSName.PREV)
+        }
+        for (child in keep) {
+            pruneChildren(doc, child, droppedIds)
+            node.addLast(child)
+        }
+    }
+
+    private fun pruneForm(doc: PDDocument, droppedIds: MutableSet<COSBase>) {
+        val form = doc.documentCatalog.acroForm ?: return
+        val fields = form.fields
+        val remaining = fields.filterNot { f ->
+            val widgets = f.widgets
+            widgets.isNotEmpty() && widgets.all { w -> w.page?.cosObject?.let { it in droppedIds } == true }
+        }
+        if (remaining.size != fields.size) form.fields = remaining
+    }
+
+    /**
+     * Une [sources] en ese orden y escribe el resultado en [out]. Devuelve el número de páginas.
+     * Un fallo al leer un origen es [PageException] con su nombre; uno de escritura en [out] se propaga tal cual.
+     * PdfBox cierra [out] al guardar.
+     */
     fun merge(sources: List<File>, out: OutputStream, tempDir: File): Int {
         require(sources.size >= 2) { "Se unen al menos dos PDFs" }
         val opened = ArrayList<PDDocument>()
@@ -70,7 +143,13 @@ object PdfPages {
                         throw PageException(e.error, f.name)
                     }
                     opened += doc
-                    merger.appendDocument(dest, doc)
+                    try {
+                        merger.appendDocument(dest, doc)
+                    } catch (e: IOException) {
+                        throw PageException(PageError.Unreadable, f.name)
+                    } catch (e: RuntimeException) {
+                        throw PageException(PageError.Unreadable, f.name)
+                    }
                 }
                 val count = dest.numberOfPages
                 dest.save(out)

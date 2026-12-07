@@ -13,6 +13,10 @@ import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
 import com.tom_roush.pdfbox.pdmodel.encryption.AccessPermission
 import com.tom_roush.pdfbox.pdmodel.encryption.StandardProtectionPolicy
 import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
+import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotationLink
+import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPageFitDestination
+import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDDocumentOutline
+import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineItem
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import org.junit.Assert.assertEquals
 import org.junit.Assert.fail
@@ -58,6 +62,7 @@ class PdfPagesTest {
         return f
     }
 
+    // Se quitan los espacios y saltos: en páginas giradas el extractor parte las etiquetas en varias líneas.
     private fun texts(f: File): List<String> = PDDocument.load(f).use { d ->
         (1..d.numberOfPages).map { i -> PDFTextStripper().apply { startPage = i; endPage = i }.getText(d).filter { !it.isWhitespace() } }
     }
@@ -105,8 +110,11 @@ class PdfPagesTest {
                 setItem(COSName.MEDIA_BOX, PDRectangle(0f, 0f, 300f, 400f).cosArray)
                 setInt(COSName.ROTATE, 180)
             }
+            // Los recursos (Helvetica como /F1 en las tres páginas) pasan al nodo intermedio.
+            mid.setItem(COSName.RESOURCES, (kids.getObject(0) as COSDictionary).getDictionaryObject(COSName.RESOURCES))
             for (i in 0 until kids.size()) {
                 val page = kids.getObject(i) as COSDictionary
+                page.removeItem(COSName.RESOURCES)
                 page.setItem(COSName.PARENT, mid)
                 page.removeItem(COSName.MEDIA_BOX)
                 page.removeItem(COSName.ROTATE)
@@ -120,6 +128,46 @@ class PdfPagesTest {
             assertEquals(400f, it.getPage(0).mediaBox.height)
             assertEquals(180, it.getPage(0).rotation)
             assertEquals(270, it.getPage(1).rotation)
+        }
+    }
+
+    @Test fun quitar_noDejaLaPaginaEnElArchivo() {
+        val src = pdf("o.pdf", listOf("A1", "A2", "A3")) { doc ->
+            val outline = PDDocumentOutline()
+            doc.documentCatalog.documentOutline = outline
+            for (i in 0 until 3) {
+                outline.addLast(PDOutlineItem().apply {
+                    title = "T${i + 1}"
+                    destination = PDPageFitDestination().apply { page = doc.getPage(i) }
+                })
+            }
+        }
+        val out = write(src, 3, listOf(EditedPage(0), EditedPage(2)))
+        PDDocument.load(out).use { doc ->
+            assertEquals(listOf("T1", "T3"), doc.documentCatalog.documentOutline.children().map { it.title })
+            val inTree = doc.pages.map { it.cosObject }
+            val strays = doc.document.objects.map { it.getObject() }.filterIsInstance<COSDictionary>()
+                .filter { it.getCOSName(COSName.TYPE) == COSName.PAGE && inTree.none { p -> p === it } }
+            assertEquals(emptyList<COSDictionary>(), strays)
+        }
+    }
+
+    @Test fun quitar_paginaReferenciadaPorUnEnlace_quedaVacia() {
+        val src = pdf("l.pdf", listOf("A1", "A2")) { doc ->
+            doc.getPage(0).annotations = listOf(PDAnnotationLink().apply {
+                rectangle = PDRectangle(0f, 0f, 50f, 50f)
+                destination = PDPageFitDestination().apply { page = doc.getPage(1) }
+            })
+        }
+        val out = write(src, 2, listOf(EditedPage(0)))
+        PDDocument.load(out).use { doc ->
+            val inTree = doc.pages.map { it.cosObject }
+            val strays = doc.document.objects.map { it.getObject() }.filterIsInstance<COSDictionary>()
+                .filter { it.getCOSName(COSName.TYPE) == COSName.PAGE && inTree.none { p -> p === it } }
+            for (d in strays) {
+                assertEquals(null, d.getDictionaryObject(COSName.CONTENTS))
+                assertEquals(null, d.getDictionaryObject(COSName.RESOURCES))
+            }
         }
     }
 
