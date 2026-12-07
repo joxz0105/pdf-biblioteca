@@ -9,7 +9,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.foundation.rememberScrollState
@@ -46,10 +48,23 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.activity.compose.BackHandler
+import androidx.activity.result.IntentSenderRequest
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import android.app.Activity
+import app.pdfbiblioteca.files.ShareIntents
+import app.pdfbiblioteca.files.TrashRequest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -137,10 +152,125 @@ private fun LibraryContent(vm: LibraryViewModel, onOpen: (Document) -> Unit, onP
     val syncing by vm.syncing.collectAsStateWithLifecycle()
     val docs by vm.documents.collectAsStateWithLifecycle()
     val now = remember(docs) { System.currentTimeMillis() }
+    val selection by vm.selection.collectAsStateWithLifecycle()
+    val busy by vm.busy.collectAsStateWithLifecycle()
+    val collections by vm.collections.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val snackbar = remember { SnackbarHostState() }
+
+    var renameTarget by remember { mutableStateOf<Document?>(null) }
+    var pickerMode by remember { mutableStateOf<String?>(null) } // "move" | "copy"
+    var showCollections by remember { mutableStateOf(false) }
+    var foreverDocs by remember { mutableStateOf<List<Document>?>(null) }
+    var pendingTrash by remember { mutableStateOf<List<Document>>(emptyList()) }
+
+    LaunchedEffect(Unit) { vm.messages.collect { snackbar.showSnackbar(it) } }
+    LaunchedEffect(docs) { docs?.let(vm::retainSelection) }
+    BackHandler(enabled = selection.isNotEmpty()) { vm.clearSelection() }
+
+    val trashLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+        val trashed = pendingTrash
+        pendingTrash = emptyList()
+        if (result.resultCode == Activity.RESULT_OK) {
+            vm.forgetDeleted(trashed, if (trashed.size == 1) "Movido a la papelera" else "${trashed.size} movidos a la papelera")
+        }
+    }
+
+    val selectedDocs = docs.orEmpty().filter { it.id in selection }
+
+    fun share() {
+        val paths = selectedDocs.map { it.path }
+        if (paths.isEmpty()) return
+        scope.launch {
+            val intent = withContext(Dispatchers.IO) { runCatching { ShareIntents.forPaths(context, paths) }.getOrNull() }
+            if (intent != null) runCatching { context.startActivity(intent) }
+        }
+    }
+
+    fun delete() {
+        val target = selectedDocs
+        if (target.isEmpty()) return
+        vm.clearSelection()
+        scope.launch {
+            val sender = withContext(Dispatchers.IO) {
+                runCatching { TrashRequest.create(context, target.map { it.path }) }.getOrNull()
+            }
+            if (sender != null) {
+                pendingTrash = target
+                trashLauncher.launch(IntentSenderRequest.Builder(sender).build())
+            } else {
+                foreverDocs = target
+            }
+        }
+    }
+
+    fun deleteForever(target: List<Document>) {
+        scope.launch {
+            val deleted = withContext(Dispatchers.IO) { TrashRequest.deletePermanently(target.map { it.path }).toSet() }
+            val gone = target.filter { it.path in deleted }
+            val failed = target.size - gone.size
+            val message = when {
+                failed > 0 -> "${gone.size} borrados, $failed con error"
+                gone.size == 1 -> "Borrado"
+                else -> "${gone.size} borrados"
+            }
+            vm.forgetDeleted(gone, message)
+        }
+    }
+
+    val actions = SelectionActions(
+        onClose = vm::clearSelection,
+        onShare = ::share,
+        onToggleFavorite = { vm.setFavoriteSelected(!selectedDocs.all { it.favorite }) },
+        onDelete = ::delete,
+        onRename = { selectedDocs.singleOrNull()?.let { renameTarget = it } },
+        onMove = { pickerMode = "move" },
+        onCopy = { pickerMode = "copy" },
+        onDuplicate = vm::duplicate,
+        onAddToCollection = { showCollections = true },
+    )
+
+    renameTarget?.let { doc ->
+        RenameDialog(doc = doc, rename = vm::rename, onDismiss = { renameTarget = null })
+    }
+    foreverDocs?.let { target ->
+        DeleteForeverDialog(
+            count = target.size,
+            onConfirm = { foreverDocs = null; deleteForever(target) },
+            onDismiss = { foreverDocs = null },
+        )
+    }
+    pickerMode?.let { mode ->
+        val moving = mode == "move"
+        FolderPicker(
+            title = if (moving) "Mover a" else "Copiar a",
+            confirmLabel = if (moving) "Mover aquí" else "Copiar aquí",
+            onPick = { dir ->
+                pickerMode = null
+                if (moving) vm.move(dir) else vm.copy(dir)
+            },
+            onDismiss = { pickerMode = null },
+        )
+    }
+    if (showCollections) {
+        AddToCollectionDialog(
+            collections = collections,
+            onAdd = vm::addSelectedToCollection,
+            onCreate = vm::createCollectionAndAdd,
+            onDismiss = { showCollections = false },
+        )
+    }
 
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
-            Column(Modifier.statusBarsPadding()) {
+            if (selection.isNotEmpty()) {
+                Column {
+                    SelectionBar(count = selection.size, allFavorite = selectedDocs.isNotEmpty() && selectedDocs.all { it.favorite }, actions = actions)
+                    if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
+            } else Column(Modifier.statusBarsPadding()) {
                 Row(Modifier.padding(start = 12.dp, end = 4.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
                         value = query,
@@ -167,7 +297,7 @@ private fun LibraryContent(vm: LibraryViewModel, onOpen: (Document) -> Unit, onP
                         }
                     }
                 }
-                if (syncing) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (syncing || busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             }
         },
     ) { padding ->
@@ -189,7 +319,14 @@ private fun LibraryContent(vm: LibraryViewModel, onOpen: (Document) -> Unit, onP
             )
             else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = padding) {
                 items(list, key = { it.id }) { doc ->
-                    DocumentRow(doc = doc, now = now, vm = vm, onClick = { onOpen(doc) })
+                    DocumentRow(
+                        doc = doc,
+                        now = now,
+                        vm = vm,
+                        selected = doc.id in selection,
+                        onClick = { if (selection.isNotEmpty()) vm.toggleSelect(doc) else onOpen(doc) },
+                        onLongClick = { vm.toggleSelect(doc) },
+                    )
                     HorizontalDivider(Modifier.padding(start = 76.dp))
                 }
             }
@@ -272,13 +409,35 @@ private fun EmptyState(modifier: Modifier, text: String, action: Pair<String, ()
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun DocumentRow(doc: Document, now: Long, vm: LibraryViewModel, onClick: () -> Unit) {
+private fun DocumentRow(
+    doc: Document,
+    now: Long,
+    vm: LibraryViewModel,
+    selected: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+) {
+    val rowBackground = if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
+        Modifier
+            .fillMaxWidth()
+            .background(rowBackground)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Thumbnail(doc, vm)
+        if (selected) {
+            Box(
+                Modifier.size(48.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Default.Check, contentDescription = "Seleccionado", tint = MaterialTheme.colorScheme.onPrimary)
+            }
+        } else {
+            Thumbnail(doc, vm)
+        }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
@@ -287,6 +446,7 @@ private fun DocumentRow(doc: Document, now: Long, vm: LibraryViewModel, onClick:
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
+            Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 listOfNotNull(
                     Formatters.size(doc.sizeBytes),
@@ -298,6 +458,16 @@ private fun DocumentRow(doc: Document, now: Long, vm: LibraryViewModel, onClick:
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            if (doc.favorite) {
+                Spacer(Modifier.width(6.dp))
+                Icon(
+                    Icons.Default.Favorite,
+                    contentDescription = "Favorito",
+                    modifier = Modifier.size(16.dp),
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+            }
+            }
         }
     }
 }

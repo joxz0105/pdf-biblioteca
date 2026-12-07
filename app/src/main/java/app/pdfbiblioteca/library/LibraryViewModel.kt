@@ -7,6 +7,13 @@ import android.os.Environment
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.pdfbiblioteca.PdfBibliotecaApp
+import app.pdfbiblioteca.files.BatchResult
+import app.pdfbiblioteca.files.FileError
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.update
+import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
@@ -28,6 +35,7 @@ enum class LibraryTab(val label: String) { Recent("Recientes"), New("Nuevos"), A
 class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     private val repo = (app as PdfBibliotecaApp).library
     private val thumbnails = (app as PdfBibliotecaApp).thumbnails
+    private val fileActions = (app as PdfBibliotecaApp).fileActions
 
     private val _hasPermission = MutableStateFlow(Environment.isExternalStorageManager())
     val hasPermission: StateFlow<Boolean> = _hasPermission.asStateFlow()
@@ -58,6 +66,18 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
+    private val _selection = MutableStateFlow<Set<Long>>(emptySet())
+    val selection: StateFlow<Set<Long>> = _selection.asStateFlow()
+
+    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val messages: SharedFlow<String> = _messages.asSharedFlow()
+
+    private val _busy = MutableStateFlow(false)
+    val busy: StateFlow<Boolean> = _busy.asStateFlow()
+
+    val collections: StateFlow<List<CollectionWithCount>> =
+        repo.collections().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
     init {
         viewModelScope.launch {
             _hasPermission.collectLatest { granted ->
@@ -84,6 +104,119 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     fun setQuery(text: String) { _query.value = text }
 
     fun setSort(order: SortOrder) { _sort.value = order }
+
+    fun toggleSelect(doc: Document) {
+        _selection.update { if (doc.id in it) it - doc.id else it + doc.id }
+    }
+
+    fun clearSelection() { _selection.value = emptySet() }
+
+    /** Quita de la selección los ids que ya no están en la lista visible. */
+    fun retainSelection(visible: List<Document>) {
+        val ids = visible.mapTo(HashSet()) { it.id }
+        _selection.update { sel -> if (ids.containsAll(sel)) sel else sel.filterTo(HashSet()) { it in ids } }
+    }
+
+    fun selectedDocuments(): List<Document> {
+        val sel = _selection.value
+        return documents.value.orEmpty().filter { it.id in sel }
+    }
+
+    /** Devuelve el error (el diálogo lo muestra) o null si salió bien; en ese caso limpia la selección. */
+    suspend fun rename(doc: Document, name: String): FileError? {
+        val error = fileActions.rename(doc, name)
+        if (error == null) clearSelection()
+        return error
+    }
+
+    fun move(dir: String) {
+        val docs = selectedDocuments()
+        if (docs.isEmpty()) return
+        runBatch {
+            val r = fileActions.move(docs, dir)
+            r.summary("movidos") ?: if (r.done == 1) "1 movido" else "${r.done} movidos"
+        }
+    }
+
+    fun copy(dir: String) {
+        val docs = selectedDocuments()
+        if (docs.isEmpty()) return
+        runBatch {
+            val r = fileActions.copy(docs, dir)
+            r.summary("copiados") ?: if (r.done == 1) "1 copiado" else "${r.done} copiados"
+        }
+    }
+
+    /** Copia cada documento en su propia carpeta. */
+    fun duplicate() {
+        val docs = selectedDocuments()
+        if (docs.isEmpty()) return
+        runBatch {
+            var done = 0
+            val failures = ArrayList<Pair<Document, FileError>>()
+            for ((dir, group) in docs.groupBy { File(it.path).parent }) {
+                if (dir == null) {
+                    group.forEach { failures += it to FileError.FolderNotFound }
+                    continue
+                }
+                val r = fileActions.copy(group, dir)
+                done += r.done
+                failures += r.failures
+            }
+            BatchResult(done, failures).summary("duplicados") ?: if (done == 1) "Duplicado" else "$done duplicados"
+        }
+    }
+
+    private fun runBatch(block: suspend () -> String) {
+        clearSelection()
+        viewModelScope.launch {
+            _busy.value = true
+            try {
+                _messages.emit(block())
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    fun setFavoriteSelected(value: Boolean) {
+        val ids = _selection.value.toList()
+        if (ids.isEmpty()) return
+        clearSelection()
+        viewModelScope.launch { repo.setFavorite(ids, value) }
+    }
+
+    fun addSelectedToCollection(collectionId: Long) {
+        val ids = _selection.value.toList()
+        val name = collections.value.firstOrNull { it.id == collectionId }?.name ?: return
+        if (ids.isEmpty()) return
+        clearSelection()
+        viewModelScope.launch {
+            repo.addToCollection(collectionId, ids)
+            _messages.emit("Agregado a «$name»")
+        }
+    }
+
+    fun createCollectionAndAdd(name: String) {
+        val ids = _selection.value.toList()
+        val clean = name.trim()
+        if (ids.isEmpty() || clean.isEmpty()) return
+        clearSelection()
+        viewModelScope.launch {
+            val id = repo.createCollection(clean)
+            repo.addToCollection(id, ids)
+            _messages.emit("Agregado a «$clean»")
+        }
+    }
+
+    /** Después de borrar (papelera o definitivo): saca las filas del índice y muestra [message] si no es null. */
+    fun forgetDeleted(docs: List<Document>, message: String? = null) {
+        if (docs.isEmpty()) return
+        viewModelScope.launch {
+            fileActions.forgetDeleted(docs)
+            if (message != null) _messages.emit(message)
+        }
+    }
 
     fun opened(doc: Document) {
         viewModelScope.launch { repo.markOpened(doc.id) }
