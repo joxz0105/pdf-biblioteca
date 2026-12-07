@@ -3,6 +3,11 @@ package app.pdfbiblioteca.viewer
 import android.app.Application
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -16,6 +21,34 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -81,7 +114,7 @@ fun ViewerScreen(uri: Uri, onBack: () -> Unit) {
             CircularProgressIndicator()
         }
         is ViewerState.Error -> ErrorView(s.error, back)
-        is ViewerState.Ready -> PdfPages(vm, s.session)
+        is ViewerState.Ready -> PdfPages(vm, s, back)
     }
 }
 
@@ -99,8 +132,18 @@ private fun ErrorView(error: OpenError, onBack: () -> Unit) {
 }
 
 @Composable
-private fun PdfPages(vm: ViewerViewModel, session: PdfSession) {
-    val listState = rememberSaveable(session, saver = LazyListState.Saver) { LazyListState() }
+private fun PdfPages(vm: ViewerViewModel, ready: ViewerState.Ready, onBack: () -> Unit) {
+    val session = ready.session
+    val listState = rememberSaveable(session, saver = LazyListState.Saver) {
+        LazyListState(firstVisibleItemIndex = ready.initialPage)
+    }
+    val night by vm.nightMode.collectAsStateWithLifecycle()
+    var barsVisible by rememberSaveable(session) { mutableStateOf(true) }
+    var showGoTo by remember(session) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(session) {
+        snapshotFlow { listState.firstVisibleItemIndex }.distinctUntilChanged().collect { vm.onPageChanged(it) }
+    }
     var scale by remember(session) { mutableFloatStateOf(1f) }
     var offsetX by remember(session) { mutableFloatStateOf(0f) }
     var committedScale by remember(session) { mutableFloatStateOf(1f) }
@@ -111,7 +154,7 @@ private fun PdfPages(vm: ViewerViewModel, session: PdfSession) {
     BoxWithConstraints(
         Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+            .background(if (night) Color.Black else MaterialTheme.colorScheme.surfaceContainerHighest)
     ) {
         val viewportWidthPx = constraints.maxWidth
         val viewportW = viewportWidthPx.toFloat()
@@ -183,12 +226,15 @@ private fun PdfPages(vm: ViewerViewModel, session: PdfSession) {
                     }
                 }
                 .pointerInput(session, viewportWidthPx) {
-                    detectTapGestures(onDoubleTap = { pos ->
-                        val target = if (scale > 1f) 1f else 2.5f
-                        committedScale = RenderMath.clampScale(target)
-                        applyZoom(target / scale, pos, Offset.Zero)
-                        committedScale = scale
-                    })
+                    detectTapGestures(
+                        onTap = { barsVisible = !barsVisible },
+                        onDoubleTap = { pos ->
+                            val target = if (scale > 1f) 1f else 2.5f
+                            committedScale = RenderMath.clampScale(target)
+                            applyZoom(target / scale, pos, Offset.Zero)
+                            committedScale = scale
+                        },
+                    )
                 }
                 .graphicsLayer {
                     scaleX = scale
@@ -203,27 +249,188 @@ private fun PdfPages(vm: ViewerViewModel, session: PdfSession) {
             ),
         ) {
             items(count = session.pageCount, key = { it }) { index ->
-                PageItem(vm, session, index, renderWidth, viewportWidthPx)
+                PageItem(vm, session, index, renderWidth, viewportWidthPx, night)
             }
         }
 
-        val currentPage by remember(session) { derivedStateOf { listState.firstVisibleItemIndex + 1 } }
-        Text(
-            text = "$currentPage / ${session.pageCount}",
-            color = Color.White,
-            style = MaterialTheme.typography.labelLarge,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .padding(16.dp)
-                .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-        )
+        val currentPage by remember(session) { derivedStateOf { listState.firstVisibleItemIndex } }
+        val count = session.pageCount
+
+        if (!barsVisible) {
+            Text(
+                text = "${currentPage + 1} / $count",
+                color = Color.White,
+                style = MaterialTheme.typography.labelLarge,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(16.dp)
+                    .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+            )
+        }
+
+        AnimatedVisibility(
+            visible = barsVisible,
+            modifier = Modifier.align(Alignment.TopCenter),
+            enter = fadeIn() + slideInVertically { -it },
+            exit = fadeOut() + slideOutVertically { -it },
+        ) {
+            ViewerTopBar(
+                title = ready.title,
+                night = night,
+                onBack = onBack,
+                onGoTo = { showGoTo = true },
+                onToggleNight = vm::toggleNightMode,
+            )
+        }
+
+        AnimatedVisibility(
+            visible = barsVisible,
+            modifier = Modifier.align(Alignment.BottomCenter),
+            enter = fadeIn() + slideInVertically { it },
+            exit = fadeOut() + slideOutVertically { it },
+        ) {
+            Surface(
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
+                tonalElevation = 3.dp,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    Modifier.navigationBarsPadding().padding(horizontal = 16.dp).heightIn(min = 48.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("${currentPage + 1} / $count", style = MaterialTheme.typography.labelLarge)
+                    if (count > 1) {
+                        var dragging by remember { mutableStateOf<Float?>(null) }
+                        Slider(
+                            value = dragging ?: currentPage.toFloat(),
+                            onValueChange = { v ->
+                                dragging = v
+                                scope.launch { listState.scrollToItem(v.roundToInt()) }
+                            },
+                            onValueChangeFinished = { dragging = null },
+                            valueRange = 0f..(count - 1).toFloat(),
+                            modifier = Modifier.weight(1f).padding(start = 12.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        if (showGoTo) {
+            GoToPageDialog(
+                count = count,
+                onDismiss = { showGoTo = false },
+                onGo = { n ->
+                    showGoTo = false
+                    scope.launch { listState.scrollToItem(n - 1) }
+                },
+            )
+        }
+    }
+}
+
+/** Barra superior del visor. `actions` y `extraItems` son los puntos de enganche para la búsqueda y el texto. */
+@Composable
+private fun ViewerTopBar(
+    title: String,
+    night: Boolean,
+    onBack: () -> Unit,
+    onGoTo: () -> Unit,
+    onToggleNight: () -> Unit,
+    actions: @Composable RowScope.() -> Unit = {},
+    extraItems: @Composable ColumnScope.(close: () -> Unit) -> Unit = {},
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
+        tonalElevation = 3.dp,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            Modifier.statusBarsPadding().heightIn(min = 56.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Volver")
+            }
+            Text(
+                title,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.weight(1f),
+            )
+            actions()
+            var menuOpen by remember { mutableStateOf(false) }
+            Box {
+                IconButton(onClick = { menuOpen = true }) {
+                    Icon(Icons.Default.MoreVert, contentDescription = "Más opciones")
+                }
+                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    DropdownMenuItem(
+                        text = { Text("Ir a página…") },
+                        onClick = {
+                            menuOpen = false
+                            onGoTo()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Modo noche") },
+                        onClick = {
+                            menuOpen = false
+                            onToggleNight()
+                        },
+                        trailingIcon = if (night) {
+                            { Icon(Icons.Default.Check, contentDescription = null) }
+                        } else {
+                            null
+                        },
+                    )
+                    extraItems { menuOpen = false }
+                }
+            }
+        }
     }
 }
 
 @Composable
-private fun PageItem(vm: ViewerViewModel, session: PdfSession, index: Int, renderWidth: Int, viewportWidthPx: Int) {
+private fun GoToPageDialog(count: Int, onDismiss: () -> Unit, onGo: (Int) -> Unit) {
+    var text by remember { mutableStateOf("") }
+    val number = text.toIntOrNull()?.takeIf { it in 1..count }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Ir a página") },
+        text = {
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it.filter(Char::isDigit) },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Go),
+                keyboardActions = KeyboardActions(onGo = { number?.let(onGo) }),
+                supportingText = { Text("Entre 1 y $count") },
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { number?.let(onGo) }, enabled = number != null) { Text("Ir") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
+    )
+}
+
+private val InvertFilter = ColorFilter.colorMatrix(
+    ColorMatrix(
+        floatArrayOf(
+            -1f, 0f, 0f, 0f, 255f,
+            0f, -1f, 0f, 0f, 255f,
+            0f, 0f, -1f, 0f, 255f,
+            0f, 0f, 0f, 1f, 0f,
+        )
+    )
+)
+
+@Composable
+private fun PageItem(vm: ViewerViewModel, session: PdfSession, index: Int, renderWidth: Int, viewportWidthPx: Int, night: Boolean) {
     var bitmap by remember(session, index) {
         mutableStateOf(vm.cachedBitmap(session, index, renderWidth) ?: vm.cachedBitmap(session, index, viewportWidthPx))
     }
@@ -241,7 +448,7 @@ private fun PageItem(vm: ViewerViewModel, session: PdfSession, index: Int, rende
         Modifier
             .fillMaxWidth()
             .aspectRatio(aspect)
-            .background(Color.White)
+            .background(if (night) Color.Black else Color.White)
     ) {
         if (bmp != null) {
             val image = remember(bmp) { bmp.asImageBitmap() }
@@ -249,6 +456,7 @@ private fun PageItem(vm: ViewerViewModel, session: PdfSession, index: Int, rende
                 bitmap = image,
                 contentDescription = "Página ${index + 1}",
                 contentScale = ContentScale.FillBounds,
+                colorFilter = if (night) InvertFilter else null,
                 modifier = Modifier.fillMaxSize(),
             )
         }
