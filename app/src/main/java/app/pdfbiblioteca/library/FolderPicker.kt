@@ -3,6 +3,7 @@ package app.pdfbiblioteca.library
 import android.content.Context
 import android.os.Environment
 import android.os.storage.StorageManager
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -49,6 +50,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+
+/** Los mismos caracteres que rechaza FileNames.sanitize. */
+private const val INVALID_NAME_CHARS = "/\\:*?\"<>|"
 
 private data class StorageRoot(val dir: File, val label: String)
 
@@ -114,10 +118,13 @@ private fun PickerContent(
         }
     }
 
-    val folders by produceState<List<File>>(emptyList(), current, refresh) {
+    // null mientras se lista: una lista vacía aún no significa "sin carpetas".
+    val folders by produceState<List<File>?>(null, current, refresh) {
         val dir = current
         value = if (dir == null) emptyList() else withContext(Dispatchers.IO) { listFolders(dir, roots) }
     }
+
+    BackHandler { goUp() }
 
     Scaffold(
         topBar = {
@@ -153,22 +160,28 @@ private fun PickerContent(
                     FolderRow(r.label, Icons.Default.Home) { current = r.dir }
                 }
             } else {
-                items(folders, key = { it.path }) { f -> FolderRow(f.name, Icons.AutoMirrored.Filled.List) { current = f } }
+                items(folders.orEmpty(), key = { it.path }) { f -> FolderRow(f.name, Icons.AutoMirrored.Filled.List) { current = f } }
             }
         }
     }
 
     if (newFolder) {
         NewFolderDialog(
-            exists = { name -> folders.any { it.name.equals(name, ignoreCase = true) } },
+            exists = { name -> folders?.any { it.name.equals(name, ignoreCase = true) } == true },
             onCreate = { name ->
                 val parent = current
-                newFolder = false
-                if (parent != null) scope.launch {
+                if (parent == null) {
+                    newFolder = false
+                    true
+                } else {
                     val dir = File(parent, name)
                     val ok = withContext(Dispatchers.IO) { dir.mkdir() }
                     refresh++
-                    if (ok) current = dir
+                    if (ok) {
+                        current = dir
+                        newFolder = false
+                    }
+                    ok
                 }
             },
             onDismiss = { newFolder = false },
@@ -192,22 +205,26 @@ private fun FolderRow(name: String, icon: androidx.compose.ui.graphics.vector.Im
 }
 
 @Composable
-private fun NewFolderDialog(exists: (String) -> Boolean, onCreate: (String) -> Unit, onDismiss: () -> Unit) {
+private fun NewFolderDialog(exists: (String) -> Boolean, onCreate: suspend (String) -> Boolean, onDismiss: () -> Unit) {
+    val scope = rememberCoroutineScope()
     var name by remember { mutableStateOf("") }
+    var failed by remember { mutableStateOf(false) }
+    var working by remember { mutableStateOf(false) }
     val clean = name.trim()
     val error = when {
         clean.isEmpty() -> null
-        '/' in clean || clean == "." || clean == ".." -> "El nombre no es válido."
+        clean.startsWith(".") || clean.any { it in INVALID_NAME_CHARS } -> "El nombre no es válido."
         exists(clean) -> "Ya existe una carpeta con ese nombre."
+        failed -> "No se pudo crear la carpeta."
         else -> null
     }
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!working) onDismiss() },
         title = { Text("Nueva carpeta") },
         text = {
             OutlinedTextField(
                 value = name,
-                onValueChange = { name = it },
+                onValueChange = { name = it; failed = false },
                 singleLine = true,
                 isError = error != null,
                 supportingText = error?.let { msg -> { Text(msg) } },
@@ -215,8 +232,18 @@ private fun NewFolderDialog(exists: (String) -> Boolean, onCreate: (String) -> U
             )
         },
         confirmButton = {
-            TextButton(enabled = clean.isNotEmpty() && error == null, onClick = { onCreate(clean) }) { Text("Crear") }
+            TextButton(
+                enabled = !working && clean.isNotEmpty() && error == null,
+                onClick = {
+                    working = true
+                    scope.launch {
+                        val ok = onCreate(clean)
+                        working = false
+                        if (!ok) failed = true
+                    }
+                },
+            ) { Text("Crear") }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
+        dismissButton = { TextButton(enabled = !working, onClick = onDismiss) { Text("Cancelar") } },
     )
 }

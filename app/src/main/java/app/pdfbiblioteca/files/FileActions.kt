@@ -15,7 +15,7 @@ data class BatchResult(val done: Int, val failures: List<Pair<Document, FileErro
     fun summary(verb: String): String? = when {
         failures.isEmpty() -> null
         failures.size == 1 && done == 0 -> failures[0].second.message
-        else -> "$done $verb, ${failures.size} con error: ${failures.first().second.message}"
+        else -> "$done ${if (done == 1) verb.removeSuffix("s") else verb}, ${failures.size} con error: ${failures.first().second.message}"
     }
 }
 

@@ -9,9 +9,14 @@ import androidx.lifecycle.viewModelScope
 import app.pdfbiblioteca.PdfBibliotecaApp
 import app.pdfbiblioteca.files.BatchResult
 import app.pdfbiblioteca.files.FileError
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.SharedFlow
-import kotlinx.coroutines.flow.asSharedFlow
+import android.content.IntentSender
+import app.pdfbiblioteca.files.TrashRequest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.update
 import java.io.File
 import kotlinx.coroutines.CancellationException
@@ -69,11 +74,22 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     private val _selection = MutableStateFlow<Set<Long>>(emptySet())
     val selection: StateFlow<Set<Long>> = _selection.asStateFlow()
 
-    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
-    val messages: SharedFlow<String> = _messages.asSharedFlow()
+    // Canal con búfer: un mensaje emitido mientras la pantalla no colecta se entrega después.
+    private val _messages = Channel<String>(Channel.BUFFERED)
+    val messages: Flow<String> = _messages.receiveAsFlow()
 
-    private val _busy = MutableStateFlow(false)
-    val busy: StateFlow<Boolean> = _busy.asStateFlow()
+    // Contador: dos lotes solapados no apagan la barra de progreso antes de tiempo.
+    private val _busyCount = MutableStateFlow(0)
+    val busy: Flow<Boolean> = _busyCount.map { it > 0 }
+
+    // Estado del borrado: vive aquí para sobrevivir a la rotación mientras el sistema muestra su diálogo.
+    private val _pendingTrash = MutableStateFlow<List<Document>?>(null)
+    private val _trashSender = MutableStateFlow<IntentSender?>(null)
+    /** Diálogo del sistema (papelera) por lanzar; la UI lo lanza y llama a [trashSenderLaunched]. */
+    val trashSender: StateFlow<IntentSender?> = _trashSender.asStateFlow()
+    private val _foreverDocs = MutableStateFlow<List<Document>?>(null)
+    /** Documentos a la espera de confirmar el borrado definitivo. */
+    val foreverDocs: StateFlow<List<Document>?> = _foreverDocs.asStateFlow()
 
     val collections: StateFlow<List<CollectionWithCount>> =
         repo.collections().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -170,11 +186,11 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     private fun runBatch(block: suspend () -> String) {
         clearSelection()
         viewModelScope.launch {
-            _busy.value = true
+            _busyCount.update { it + 1 }
             try {
-                _messages.emit(block())
+                _messages.send(block())
             } finally {
-                _busy.value = false
+                _busyCount.update { it - 1 }
             }
         }
     }
@@ -193,7 +209,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         clearSelection()
         viewModelScope.launch {
             repo.addToCollection(collectionId, ids)
-            _messages.emit("Agregado a «$name»")
+            _messages.send("Agregado a «$name»")
         }
     }
 
@@ -205,16 +221,69 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val id = repo.createCollection(clean)
             repo.addToCollection(id, ids)
-            _messages.emit("Agregado a «$clean»")
+            _messages.send("Agregado a «$clean»")
         }
     }
 
-    /** Después de borrar (papelera o definitivo): saca las filas del índice y muestra [message] si no es null. */
-    fun forgetDeleted(docs: List<Document>, message: String? = null) {
-        if (docs.isEmpty()) return
+    /** Borra la selección: papelera del sistema si todos están en MediaStore; si no, pide confirmar el borrado definitivo. */
+    fun deleteSelected() {
+        val target = selectedDocuments()
+        if (target.isEmpty()) return
+        clearSelection()
         viewModelScope.launch {
-            fileActions.forgetDeleted(docs)
-            if (message != null) _messages.emit(message)
+            val context = getApplication<Application>()
+            val sender = try {
+                withContext(Dispatchers.IO) { TrashRequest.create(context, target.map { it.path }) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Trash request failed", e)
+                _messages.send("No se pudo borrar. Intenta de nuevo.")
+                return@launch
+            }
+            if (sender != null) {
+                _pendingTrash.value = target
+                _trashSender.value = sender
+            } else {
+                _foreverDocs.value = target
+            }
+        }
+    }
+
+    fun trashSenderLaunched() { _trashSender.value = null }
+
+    /** Resultado del diálogo de la papelera: con OK saca las filas del índice. */
+    fun onTrashResult(ok: Boolean) {
+        val docs = _pendingTrash.value
+        _pendingTrash.value = null
+        if (!ok || docs.isNullOrEmpty()) return
+        forgetDeleted(docs, if (docs.size == 1) "Movido a la papelera" else "${docs.size} movidos a la papelera")
+    }
+
+    fun dismissDeleteForever() { _foreverDocs.value = null }
+
+    fun confirmDeleteForever() {
+        val target = _foreverDocs.value ?: return
+        _foreverDocs.value = null
+        viewModelScope.launch {
+            val deleted = withContext(Dispatchers.IO) { TrashRequest.deletePermanently(target.map { it.path }).toSet() }
+            val gone = target.filter { it.path in deleted }
+            val failed = target.size - gone.size
+            val message = when {
+                failed > 0 && gone.isEmpty() -> "No se pudo borrar ($failed con error)"
+                failed > 0 -> "${if (gone.size == 1) "1 borrado" else "${gone.size} borrados"}, $failed con error"
+                gone.size == 1 -> "Borrado"
+                else -> "${gone.size} borrados"
+            }
+            forgetDeleted(gone, message)
+        }
+    }
+
+    /** Saca las filas del índice (si hay) y muestra [message] aunque no haya ninguna. */
+    private fun forgetDeleted(docs: List<Document>, message: String) {
+        viewModelScope.launch {
+            if (docs.isNotEmpty()) fileActions.forgetDeleted(docs)
+            _messages.send(message)
         }
     }
 

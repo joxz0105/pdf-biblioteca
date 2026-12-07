@@ -153,7 +153,7 @@ private fun LibraryContent(vm: LibraryViewModel, onOpen: (Document) -> Unit, onP
     val docs by vm.documents.collectAsStateWithLifecycle()
     val now = remember(docs) { System.currentTimeMillis() }
     val selection by vm.selection.collectAsStateWithLifecycle()
-    val busy by vm.busy.collectAsStateWithLifecycle()
+    val busy by vm.busy.collectAsStateWithLifecycle(false)
     val collections by vm.collections.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -162,22 +162,25 @@ private fun LibraryContent(vm: LibraryViewModel, onOpen: (Document) -> Unit, onP
     var renameTarget by remember { mutableStateOf<Document?>(null) }
     var pickerMode by remember { mutableStateOf<String?>(null) } // "move" | "copy"
     var showCollections by remember { mutableStateOf(false) }
-    var foreverDocs by remember { mutableStateOf<List<Document>?>(null) }
-    var pendingTrash by remember { mutableStateOf<List<Document>>(emptyList()) }
+    val foreverDocs by vm.foreverDocs.collectAsStateWithLifecycle()
+    val trashSender by vm.trashSender.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) { vm.messages.collect { snackbar.showSnackbar(it) } }
     LaunchedEffect(docs) { docs?.let(vm::retainSelection) }
     BackHandler(enabled = selection.isNotEmpty()) { vm.clearSelection() }
 
     val trashLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
-        val trashed = pendingTrash
-        pendingTrash = emptyList()
-        if (result.resultCode == Activity.RESULT_OK) {
-            vm.forgetDeleted(trashed, if (trashed.size == 1) "Movido a la papelera" else "${trashed.size} movidos a la papelera")
+        vm.onTrashResult(result.resultCode == Activity.RESULT_OK)
+    }
+    LaunchedEffect(trashSender) {
+        trashSender?.let {
+            trashLauncher.launch(IntentSenderRequest.Builder(it).build())
+            vm.trashSenderLaunched()
         }
     }
 
-    val selectedDocs = docs.orEmpty().filter { it.id in selection }
+    val selectedDocs = remember(docs, selection) { docs.orEmpty().filter { it.id in selection } }
+    val allFavorite = remember(selectedDocs) { selectedDocs.isNotEmpty() && selectedDocs.all { it.favorite } }
 
     fun share() {
         val paths = selectedDocs.map { it.path }
@@ -188,42 +191,11 @@ private fun LibraryContent(vm: LibraryViewModel, onOpen: (Document) -> Unit, onP
         }
     }
 
-    fun delete() {
-        val target = selectedDocs
-        if (target.isEmpty()) return
-        vm.clearSelection()
-        scope.launch {
-            val sender = withContext(Dispatchers.IO) {
-                runCatching { TrashRequest.create(context, target.map { it.path }) }.getOrNull()
-            }
-            if (sender != null) {
-                pendingTrash = target
-                trashLauncher.launch(IntentSenderRequest.Builder(sender).build())
-            } else {
-                foreverDocs = target
-            }
-        }
-    }
-
-    fun deleteForever(target: List<Document>) {
-        scope.launch {
-            val deleted = withContext(Dispatchers.IO) { TrashRequest.deletePermanently(target.map { it.path }).toSet() }
-            val gone = target.filter { it.path in deleted }
-            val failed = target.size - gone.size
-            val message = when {
-                failed > 0 -> "${gone.size} borrados, $failed con error"
-                gone.size == 1 -> "Borrado"
-                else -> "${gone.size} borrados"
-            }
-            vm.forgetDeleted(gone, message)
-        }
-    }
-
     val actions = SelectionActions(
         onClose = vm::clearSelection,
         onShare = ::share,
-        onToggleFavorite = { vm.setFavoriteSelected(!selectedDocs.all { it.favorite }) },
-        onDelete = ::delete,
+        onToggleFavorite = { vm.setFavoriteSelected(!allFavorite) },
+        onDelete = vm::deleteSelected,
         onRename = { selectedDocs.singleOrNull()?.let { renameTarget = it } },
         onMove = { pickerMode = "move" },
         onCopy = { pickerMode = "copy" },
@@ -237,8 +209,8 @@ private fun LibraryContent(vm: LibraryViewModel, onOpen: (Document) -> Unit, onP
     foreverDocs?.let { target ->
         DeleteForeverDialog(
             count = target.size,
-            onConfirm = { foreverDocs = null; deleteForever(target) },
-            onDismiss = { foreverDocs = null },
+            onConfirm = vm::confirmDeleteForever,
+            onDismiss = vm::dismissDeleteForever,
         )
     }
     pickerMode?.let { mode ->
@@ -267,7 +239,7 @@ private fun LibraryContent(vm: LibraryViewModel, onOpen: (Document) -> Unit, onP
         topBar = {
             if (selection.isNotEmpty()) {
                 Column {
-                    SelectionBar(count = selection.size, allFavorite = selectedDocs.isNotEmpty() && selectedDocs.all { it.favorite }, actions = actions)
+                    SelectionBar(count = selection.size, allFavorite = allFavorite, actions = actions)
                     if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 }
             } else Column(Modifier.statusBarsPadding()) {
@@ -447,26 +419,29 @@ private fun DocumentRow(
                 overflow = TextOverflow.Ellipsis,
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                listOfNotNull(
-                    Formatters.size(doc.sizeBytes),
-                    Formatters.date(doc.modifiedAt, now),
-                    doc.pageCount?.let { count ->
-                        if (doc.lastPage in 1 until count) "Pág. ${doc.lastPage + 1} de $count" else "$count págs"
-                    },
-                ).joinToString(" · "),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            if (doc.favorite) {
-                Spacer(Modifier.width(6.dp))
-                Icon(
-                    Icons.Default.Favorite,
-                    contentDescription = "Favorito",
-                    modifier = Modifier.size(16.dp),
-                    tint = MaterialTheme.colorScheme.primary,
+                Text(
+                    listOfNotNull(
+                        Formatters.size(doc.sizeBytes),
+                        Formatters.date(doc.modifiedAt, now),
+                        doc.pageCount?.let { count ->
+                            if (doc.lastPage in 1 until count) "Pág. ${doc.lastPage + 1} de $count" else "$count págs"
+                        },
+                    ).joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
-            }
+                if (doc.favorite) {
+                    Spacer(Modifier.width(6.dp))
+                    Icon(
+                        Icons.Default.Favorite,
+                        contentDescription = "Favorito",
+                        modifier = Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                }
             }
         }
     }

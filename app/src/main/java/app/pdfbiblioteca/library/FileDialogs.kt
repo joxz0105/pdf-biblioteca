@@ -40,11 +40,11 @@ fun RenameDialog(doc: Document, rename: suspend (Document, String) -> app.pdfbib
     var error by remember { mutableStateOf<String?>(null) }
     var working by remember { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { focus.requestFocus() }
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!working) onDismiss() },
         title = { Text("Renombrar") },
         text = {
+            LaunchedEffect(Unit) { focus.requestFocus() }
             OutlinedTextField(
                 value = value,
                 onValueChange = { value = it; error = null },
@@ -67,7 +67,7 @@ fun RenameDialog(doc: Document, rename: suspend (Document, String) -> app.pdfbib
                 },
             ) { Text("Renombrar") }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
+        dismissButton = { TextButton(enabled = !working, onClick = onDismiss) { Text("Cancelar") } },
     )
 }
 
