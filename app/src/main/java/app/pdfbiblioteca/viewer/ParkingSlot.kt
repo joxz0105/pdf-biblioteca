@@ -25,6 +25,15 @@ class ParkingSlot<K : Any, V : Closeable> {
 
     @Synchronized fun peek(): V? = value
 
+    /** Si hay algo estacionado y su clave cumple el predicado, lo cierra y vacía el slot. */
+    @Synchronized fun evictIf(predicate: (K) -> Boolean) {
+        val k = key ?: return
+        if (!predicate(k)) return
+        value?.close()
+        key = null
+        value = null
+    }
+
     @Synchronized fun clear() {
         value?.close()
         key = null

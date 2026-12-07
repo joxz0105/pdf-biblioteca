@@ -65,6 +65,9 @@ private class OpenDoc(
     override fun close() = session.close()
 }
 
+/** Datos del archivo del documento abierto, para el diálogo "Información". */
+data class FileDetails(val folder: String, val path: String, val sizeBytes: Long, val modified: Long, val pages: Int)
+
 private data class DocInfo(val title: String, val documentId: Long?, val lastPage: Int)
 
 class ViewerViewModel(app: Application) : AndroidViewModel(app) {
@@ -207,6 +210,29 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
     init {
         app.registerComponentCallbacks(memoryCallbacks)
         viewModelScope.launch { _nightMode.value = withContext(Dispatchers.IO) { prefs.nightMode } }
+        // Suelta lo que la app renombró, movió o borró: el documento estacionado y el texto abierto.
+        viewModelScope.launch {
+            pdfApp.fileEvents.collect { paths ->
+                parked.evictIf { it.scheme == "file" && it.path in paths }
+                textLock.withLock {
+                    val tu = textUri
+                    if (tu != null && tu.scheme == "file" && tu.path in paths) closeText()
+                }
+                purgeCache()
+            }
+        }
+    }
+
+    /** Ruta real del documento abierto, o null si no es un archivo (por ejemplo, un content://). */
+    fun currentPath(): String? = currentUri?.takeIf { it.scheme == "file" }?.path
+
+    /** Lee tamaño y fecha del archivo en IO. null si el documento no tiene ruta real. */
+    suspend fun fileDetails(pages: Int): FileDetails? {
+        val path = currentPath() ?: return null
+        return withContext(Dispatchers.IO) {
+            val f = java.io.File(path)
+            FileDetails(f.parent ?: "", path, f.length(), f.lastModified(), pages)
+        }
     }
 
     fun open(uri: Uri) {

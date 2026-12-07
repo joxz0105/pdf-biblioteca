@@ -50,4 +50,15 @@ class ParkingSlotTest {
         assertTrue(r.closed)
         assertEquals(null, slot.peek())
     }
+
+    @Test fun evictIf_cierraSoloSiCumple() {
+        val slot = ParkingSlot<String, Res>()
+        val r = Res()
+        slot.park("a", r)
+        slot.evictIf { it == "b" }
+        assertFalse(r.closed)
+        slot.evictIf { it == "a" }
+        assertTrue(r.closed)
+        assertNull(slot.peek())
+    }
 }

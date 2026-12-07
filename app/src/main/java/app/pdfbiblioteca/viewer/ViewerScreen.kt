@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -73,6 +74,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -105,9 +107,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import app.pdfbiblioteca.files.ShareIntents
+import app.pdfbiblioteca.library.Formatters
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 @Composable
@@ -154,6 +160,7 @@ private fun PdfPages(vm: ViewerViewModel, ready: ViewerState.Ready, search: Sear
     val night by vm.nightMode.collectAsStateWithLifecycle()
     var barsVisible by rememberSaveable(session) { mutableStateOf(true) }
     var showGoTo by remember(session) { mutableStateOf(false) }
+    var showInfo by remember(session) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val count = session.pageCount
     val currentPage by remember(session) {
@@ -361,6 +368,28 @@ private fun PdfPages(vm: ViewerViewModel, ready: ViewerState.Ready, search: Sear
                                 }
                             },
                         )
+                        val path = vm.currentPath()
+                        if (path != null) {
+                            DropdownMenuItem(
+                                text = { Text("Compartir") },
+                                onClick = {
+                                    close()
+                                    scope.launch {
+                                        val intent = runCatching {
+                                            withContext(Dispatchers.IO) { ShareIntents.forPaths(context, listOf(path)) }
+                                        }.getOrNull()
+                                        if (intent != null) runCatching { context.startActivity(intent) }
+                                    }
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Información") },
+                                onClick = {
+                                    close()
+                                    showInfo = true
+                                },
+                            )
+                        }
                     },
                 )
             }
@@ -399,6 +428,10 @@ private fun PdfPages(vm: ViewerViewModel, ready: ViewerState.Ready, search: Sear
                     }
                 }
             }
+        }
+
+        if (showInfo) {
+            InfoDialog(vm, ready.title, count, onDismiss = { showInfo = false })
         }
 
         if (showGoTo) {
@@ -547,6 +580,35 @@ private fun SearchBar(
         }
     }
 }
+
+@Composable
+private fun InfoDialog(vm: ViewerViewModel, title: String, pages: Int, onDismiss: () -> Unit) {
+    val details by produceState<FileDetails?>(null, vm, pages) { value = vm.fileDetails(pages) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+        text = {
+            val d = details
+            if (d == null) {
+                CircularProgressIndicator()
+            } else {
+                val folder = if (d.folder.startsWith(PHONE_ROOT)) "Teléfono" + d.folder.removePrefix(PHONE_ROOT) else d.folder
+                SelectionContainer {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Carpeta: $folder")
+                        Text("Tamaño: ${Formatters.size(d.sizeBytes)}")
+                        Text("Páginas: ${d.pages}")
+                        Text("Modificado: ${Formatters.date(d.modified, System.currentTimeMillis())}")
+                        Text("Ruta: ${d.path}")
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Cerrar") } },
+    )
+}
+
+private const val PHONE_ROOT = "/storage/emulated/0"
 
 @Composable
 private fun GoToPageDialog(count: Int, onDismiss: () -> Unit, onGo: (Int) -> Unit) {
