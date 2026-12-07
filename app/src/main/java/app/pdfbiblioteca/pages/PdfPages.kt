@@ -32,6 +32,8 @@ object PdfPages {
     private val INHERITABLE = listOf(COSName.RESOURCES, COSName.MEDIA_BOX, COSName.CROP_BOX, COSName.ROTATE)
 
     /** Lo que se le quita a una página quitada para que, aunque algo la referencie, no arrastre datos. */
+    private const val MAX_OUTLINE_ITEMS = 100_000
+
     private val DROPPED_KEYS = listOf(COSName.CONTENTS, COSName.RESOURCES, COSName.ANNOTS, COSName.getPDFName("Thumb"), COSName.getPDFName("B"), COSName.PARENT)
 
     /**
@@ -91,15 +93,19 @@ object PdfPages {
 
     private fun pruneOutline(doc: PDDocument, droppedIds: MutableSet<COSBase>) {
         val outline = doc.documentCatalog.documentOutline ?: return
-        pruneChildren(doc, outline, droppedIds)
+        pruneChildren(doc, outline, droppedIds, Collections.newSetFromMap(IdentityHashMap()))
         if (outline.firstChild == null) doc.documentCatalog.cosObject.removeItem(COSName.OUTLINES)
     }
 
-    private fun pruneChildren(doc: PDDocument, node: PDOutlineNode, droppedIds: MutableSet<COSBase>) {
+    /** [visited] (por identidad) corta ciclos de un índice dañado; [MAX_OUTLINE_ITEMS] es el tope de respaldo. */
+    private fun pruneChildren(doc: PDDocument, node: PDOutlineNode, droppedIds: MutableSet<COSBase>, visited: MutableSet<COSDictionary>) {
         val keep = ArrayList<PDOutlineItem>()
-        for (child in node.children()) {
-            val target = runCatching { child.findDestinationPage(doc) }.getOrNull()
-            if (target == null || target.cosObject !in droppedIds) keep += child
+        var child = node.firstChild
+        while (child != null && visited.size < MAX_OUTLINE_ITEMS && visited.add(child.cosObject)) {
+            val current = child
+            child = current.nextSibling
+            val target = runCatching { current.findDestinationPage(doc) }.getOrNull()
+            if (target == null || target.cosObject !in droppedIds) keep += current
         }
         node.cosObject.removeItem(COSName.FIRST)
         node.cosObject.removeItem(COSName.LAST)
@@ -109,13 +115,13 @@ object PdfPages {
             child.cosObject.removeItem(COSName.PREV)
         }
         for (child in keep) {
-            pruneChildren(doc, child, droppedIds)
+            pruneChildren(doc, child, droppedIds, visited)
             node.addLast(child)
         }
     }
 
     private fun pruneForm(doc: PDDocument, droppedIds: MutableSet<COSBase>) {
-        val form = doc.documentCatalog.acroForm ?: return
+        val form = doc.documentCatalog.getAcroForm(null) ?: return
         val fields = form.fields
         val remaining = fields.filterNot { f ->
             val widgets = f.widgets
