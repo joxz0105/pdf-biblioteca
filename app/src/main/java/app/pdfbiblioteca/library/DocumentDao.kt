@@ -5,7 +5,6 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
-import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -17,8 +16,17 @@ abstract class DocumentDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     protected abstract suspend fun insertAll(docs: List<Document>)
 
-    @Update
-    protected abstract suspend fun updateAll(docs: List<Document>)
+    @Query(
+        "UPDATE documents SET name = :name, sizeBytes = :sizeBytes, modifiedAt = :modifiedAt, pageCount = :pageCount " +
+            "WHERE id = :id"
+    )
+    protected abstract suspend fun updateFileInfo(id: Long, name: String, sizeBytes: Long, modifiedAt: Long, pageCount: Int?)
+
+    @Query("SELECT * FROM documents WHERE path = :path LIMIT 1")
+    abstract suspend fun byPath(path: String): Document?
+
+    @Query("UPDATE documents SET lastPage = :page WHERE id = :id")
+    abstract suspend fun setLastPage(id: Long, page: Int)
 
     @Query("DELETE FROM documents WHERE id IN (:ids)")
     protected abstract suspend fun deleteByIds(ids: List<Long>)
@@ -27,7 +35,8 @@ abstract class DocumentDao {
     @Transaction
     open suspend fun applySync(plan: SyncPlan) {
         plan.deleteIds.chunked(500).forEach { deleteByIds(it) }
-        if (plan.updates.isNotEmpty()) updateAll(plan.updates)
+        // Solo los datos del archivo: no pisa lastPage, lastOpenedAt ni favorite escritos mientras se escaneaba.
+        plan.updates.forEach { updateFileInfo(it.id, it.name, it.sizeBytes, it.modifiedAt, it.pageCount) }
         if (plan.inserts.isNotEmpty()) insertAll(plan.inserts)
     }
 

@@ -76,6 +76,32 @@ class DocumentDaoTest {
         assertEquals(1, dao.search(FtsQuery.build("primero")!!).first().size)
     }
 
+    @Test fun porRuta_encuentraONulo() = runBlocking {
+        insert(doc("a.pdf"))
+        assertEquals("a.pdf", dao.byPath("/s/a.pdf")?.name)
+        assertEquals(null, dao.byPath("/s/zzz.pdf"))
+    }
+
+    @Test fun ultimaPagina_seGuarda() = runBlocking {
+        insert(doc("a.pdf"))
+        val id = dao.all().single().id
+        dao.setLastPage(id, 12)
+        assertEquals(12, dao.all().single().lastPage)
+    }
+
+    @Test fun sincronizacion_noPisaPaginaNiApertura() = runBlocking {
+        insert(doc("a.pdf"))
+        val stale = dao.all().single()
+        dao.markOpened(stale.id, 100)
+        dao.setLastPage(stale.id, 7)
+        dao.applySync(SyncPlan(emptyList(), listOf(stale.copy(name = "nuevo.pdf", modifiedAt = 5, pageCount = null)), emptyList()))
+        val after = dao.all().single()
+        assertEquals("nuevo.pdf", after.name)
+        assertEquals(5L, after.modifiedAt)
+        assertEquals(100L, after.lastOpenedAt)
+        assertEquals(7, after.lastPage)
+    }
+
     @Test fun setPageCount() = runBlocking {
         insert(doc("a.pdf"))
         val id = dao.all().single().id

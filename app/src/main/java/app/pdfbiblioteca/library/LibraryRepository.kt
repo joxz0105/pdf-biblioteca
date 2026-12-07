@@ -2,6 +2,7 @@ package app.pdfbiblioteca.library
 
 import android.content.Context
 import android.database.ContentObserver
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
@@ -67,6 +68,12 @@ class LibraryRepository(
     suspend fun markOpened(id: Long) = dao.markOpened(id, clock())
 
     suspend fun setPageCount(id: Long, count: Int) = dao.setPageCount(id, count)
+
+    /** Documento de la biblioteca para un `file://` (los PDFs abiertos desde la biblioteca); null para otros URIs. */
+    suspend fun documentForUri(uri: Uri): Document? =
+        if (uri.scheme == "file") uri.path?.let { dao.byPath(it) } else null
+
+    suspend fun saveLastPage(id: Long, page: Int) = dao.setLastPage(id, page)
 
     /** Se guarda para la próxima sesión; la sesión actual sigue usando `seenSince`. */
     fun markNewTabSeen() {

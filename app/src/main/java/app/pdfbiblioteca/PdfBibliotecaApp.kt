@@ -6,6 +6,10 @@ import app.pdfbiblioteca.library.LibraryPrefs
 import app.pdfbiblioteca.library.LibraryRepository
 import app.pdfbiblioteca.library.MediaStoreScanner
 import app.pdfbiblioteca.library.ThumbnailStore
+import app.pdfbiblioteca.viewer.ViewerPrefs
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 
 class PdfBibliotecaApp : Application() {
     val library: LibraryRepository by lazy {
@@ -13,4 +17,9 @@ class PdfBibliotecaApp : Application() {
     }
 
     val thumbnails: ThumbnailStore by lazy { ThumbnailStore(this) }
+
+    /** Para escrituras que deben terminar aunque la pantalla se cierre (p. ej. guardar la página). */
+    val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    val viewerPrefs: ViewerPrefs by lazy { ViewerPrefs(this) }
 }
