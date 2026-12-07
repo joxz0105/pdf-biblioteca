@@ -34,6 +34,8 @@ class SelectionActions(
     val onToggleFavorite: () -> Unit,
     val onDelete: () -> Unit,
     val onRename: () -> Unit,
+    val onEditPages: () -> Unit,
+    val onMerge: () -> Unit,
     val onMove: () -> Unit,
     val onCopy: () -> Unit,
     val onDuplicate: () -> Unit,
@@ -67,7 +69,11 @@ fun SelectionBar(count: Int, allFavorite: Boolean, actions: SelectionActions) {
             Box {
                 IconButton(onClick = { open = true }) { Icon(Icons.Default.MoreVert, contentDescription = "Más acciones") }
                 DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                    if (count >= 2) {
+                        DropdownMenuItem(text = { Text("Unir…") }, onClick = { open = false; actions.onMerge() })
+                    }
                     if (count == 1) {
+                        DropdownMenuItem(text = { Text("Editar páginas") }, onClick = { open = false; actions.onEditPages() })
                         DropdownMenuItem(text = { Text("Renombrar…") }, onClick = { open = false; actions.onRename() })
                     }
                     DropdownMenuItem(text = { Text("Mover a…") }, onClick = { open = false; actions.onMove() })

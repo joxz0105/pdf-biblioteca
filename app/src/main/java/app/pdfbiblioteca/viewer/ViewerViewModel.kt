@@ -236,10 +236,25 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun open(uri: Uri) {
-        if (uri == currentUri && state.value !is ViewerState.Error) return
+    /** [fresh]: el archivo acaba de reescribirse; no se reutiliza ni el documento abierto ni el estacionado. */
+    fun open(uri: Uri, fresh: Boolean = false) {
+        if (!fresh && uri == currentUri && state.value !is ViewerState.Error) return
         // Primero se saca del slot (si estaba), después se estaciona el actual: así se puede alternar entre dos documentos.
-        val reused = parked.take(uri)
+        val reused = if (fresh) null else parked.take(uri)
+        if (fresh) {
+            parked.evictIf { it == uri }
+            val doc = current
+            if (doc != null && doc.uri == uri) {
+                closeSearch()
+                closeText()
+                openJob?.cancel()
+                openJob = null
+                currentUri = null
+                current = null
+                flushPage(doc)
+                doc.close()
+            }
+        }
         leaveCurrent()
         currentUri = uri
         if (reused != null) {

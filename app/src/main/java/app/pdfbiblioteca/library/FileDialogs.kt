@@ -6,10 +6,17 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -21,6 +28,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -28,6 +36,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.pdfbiblioteca.files.FileNames
 import kotlinx.coroutines.launch
@@ -150,6 +159,78 @@ fun AddToCollectionDialog(
                     onDismiss()
                 },
             ) { Text("Agregar") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
+    )
+}
+
+/** Une varios PDFs en uno nuevo. [initialName] es null mientras se calcula un nombre libre. */
+@Composable
+fun MergeDialog(
+    docs: List<Document>,
+    initialName: String?,
+    onMerge: (List<Document>, String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var value by remember(initialName) {
+        val text = initialName.orEmpty()
+        mutableStateOf(TextFieldValue(text, TextRange(0, text.length)))
+    }
+    val order = remember { mutableStateListOf<Document>().apply { addAll(docs) } }
+    val ready = initialName != null
+    val invalid = value.text.isNotBlank() && FileNames.sanitize(value.text) == null
+    val focus = remember { FocusRequester() }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Unir PDFs") },
+        text = {
+            Column {
+                LaunchedEffect(ready) { if (ready) focus.requestFocus() }
+                OutlinedTextField(
+                    value = value,
+                    onValueChange = { value = it },
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                    singleLine = true,
+                    enabled = ready,
+                    label = { Text("Nombre del PDF nuevo") },
+                    isError = invalid,
+                    supportingText = if (invalid) ({ Text("El nombre no es válido.") }) else null,
+                )
+                Spacer(Modifier.height(12.dp))
+                Text("Orden:", style = MaterialTheme.typography.labelLarge)
+                LazyColumn(Modifier.heightIn(max = 280.dp)) {
+                    items(order.size, key = { order[it].id }) { i ->
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                order[i].name,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            IconButton(
+                                enabled = i > 0,
+                                onClick = { order.add(i - 1, order.removeAt(i)) },
+                            ) { Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Subir") }
+                            IconButton(
+                                enabled = i < order.lastIndex,
+                                onClick = { order.add(i + 1, order.removeAt(i)) },
+                            ) { Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Bajar") }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Se guarda en la carpeta de «${order.firstOrNull()?.name.orEmpty()}»",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = ready && FileNames.sanitize(value.text) != null,
+                onClick = { onMerge(order.toList(), value.text); onDismiss() },
+            ) { Text("Unir") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
     )

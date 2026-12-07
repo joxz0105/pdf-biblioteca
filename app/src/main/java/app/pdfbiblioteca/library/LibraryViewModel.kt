@@ -19,7 +19,9 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.update
 import java.io.File
+import app.pdfbiblioteca.pages.JobResult
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -59,6 +61,12 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     private val repo = (app as PdfBibliotecaApp).library
     private val thumbnails = (app as PdfBibliotecaApp).thumbnails
     private val fileActions = (app as PdfBibliotecaApp).fileActions
+    private val pageJobs = (app as PdfBibliotecaApp).pageJobs
+
+    private val safe = CoroutineExceptionHandler { _, e ->
+        Log.w(TAG, "Error inesperado", e)
+        _messages.trySend("Ocurrió un error inesperado.")
+    }
 
     private val _hasPermission = MutableStateFlow(Environment.isExternalStorageManager())
     val hasPermission: StateFlow<Boolean> = _hasPermission.asStateFlow()
@@ -122,7 +130,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         // Si la colección mostrada deja de existir (borrada), se vuelve a la biblioteca.
-        viewModelScope.launch {
+        viewModelScope.launch(safe) {
             repo.collections().collect { list ->
                 val current = _source.value
                 if (current is LibrarySource.Collection && list.none { it.id == current.id }) {
@@ -131,7 +139,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
-        viewModelScope.launch {
+        viewModelScope.launch(safe) {
             _hasPermission.collectLatest { granted ->
                 if (granted) {
                     sync()
@@ -144,7 +152,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     /** Llamar en cada ON_RESUME: detecta si el permiso cambió y resincroniza lo ocurrido mientras la app no estaba visible. */
     fun onResume() {
         val granted = Environment.isExternalStorageManager()
-        if (granted && _hasPermission.value) viewModelScope.launch { sync() }
+        if (granted && _hasPermission.value) viewModelScope.launch(safe) { sync() }
         _hasPermission.value = granted
     }
 
@@ -162,7 +170,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
 
     fun createCollection(name: String) {
         val clean = name.trim()
-        viewModelScope.launch {
+        viewModelScope.launch(safe) {
             if (collectionNameError(clean, repo.collections().first()) != null) return@launch
             repo.createCollection(clean)
             _messages.send("Colección creada")
@@ -172,7 +180,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     fun renameCurrentCollection(name: String) {
         val current = _source.value as? LibrarySource.Collection ?: return
         val clean = name.trim()
-        viewModelScope.launch {
+        viewModelScope.launch(safe) {
             if (collectionNameError(clean, repo.collections().first(), current.id) != null) return@launch
             repo.renameCollection(current.id, clean)
         }
@@ -181,7 +189,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     fun deleteCurrentCollection() {
         val current = _source.value as? LibrarySource.Collection ?: return
         selectSource(LibrarySource.Main)
-        viewModelScope.launch {
+        viewModelScope.launch(safe) {
             repo.deleteCollection(current.id)
             _messages.send("Colección borrada")
         }
@@ -194,7 +202,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         if (ids.isEmpty()) return
         val name = collections.value.firstOrNull { it.id == current.id }?.name ?: current.name
         clearSelection()
-        viewModelScope.launch {
+        viewModelScope.launch(safe) {
             repo.removeFromCollection(current.id, ids)
             _messages.send(if (ids.size == 1) "Quitado de «$name»" else "${ids.size} quitados de «$name»")
         }
@@ -213,7 +221,13 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     /** Quita de la selección los ids que ya no están en la lista visible. */
     fun retainSelection(visible: List<Document>) {
         val ids = visible.mapTo(HashSet()) { it.id }
-        _selection.update { sel -> if (ids.containsAll(sel)) sel else sel.filterTo(HashSet()) { it in ids } }
+        _selection.update { sel -> if (ids.containsAll(sel)) sel else sel.filterTo(LinkedHashSet()) { it in ids } }
+    }
+
+    /** Los seleccionados en el orden en que se tocaron. */
+    fun selectedInOrder(): List<Document> {
+        val byId = documents.value.orEmpty().associateBy { it.id }
+        return _selection.value.mapNotNull { byId[it] }
     }
 
     fun selectedDocuments(): List<Document> {
@@ -266,9 +280,21 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    suspend fun mergeName(first: Document): String = pageJobs.freeName(first.path, "unido")
+
+    fun merge(docs: List<Document>, name: String) {
+        if (docs.size < 2) return
+        runBatch {
+            when (val r = pageJobs.merge(docs.map { it.path }, name)) {
+                is JobResult.Ok -> "Se creó «${File(r.path).name}»"
+                is JobResult.Failed -> r.message
+            }
+        }
+    }
+
     private fun runBatch(block: suspend () -> String) {
         clearSelection()
-        viewModelScope.launch {
+        viewModelScope.launch(safe) {
             _busyCount.update { it + 1 }
             try {
                 _messages.send(block())
@@ -282,7 +308,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         val ids = _selection.value.toList()
         if (ids.isEmpty()) return
         clearSelection()
-        viewModelScope.launch { repo.setFavorite(ids, value) }
+        viewModelScope.launch(safe) { repo.setFavorite(ids, value) }
     }
 
     fun addSelectedToCollection(collectionId: Long) {
@@ -290,7 +316,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         val name = collections.value.firstOrNull { it.id == collectionId }?.name ?: return
         if (ids.isEmpty()) return
         clearSelection()
-        viewModelScope.launch {
+        viewModelScope.launch(safe) {
             repo.addToCollection(collectionId, ids)
             _messages.send("Agregado a «$name»")
         }
@@ -301,7 +327,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         val clean = name.trim()
         if (ids.isEmpty() || clean.isEmpty()) return
         clearSelection()
-        viewModelScope.launch {
+        viewModelScope.launch(safe) {
             val error = collectionNameError(clean, repo.collections().first())
             if (error != null) {
                 _messages.send(error)
@@ -318,7 +344,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         val target = selectedDocuments()
         if (target.isEmpty()) return
         clearSelection()
-        viewModelScope.launch {
+        viewModelScope.launch(safe) {
             val context = getApplication<Application>()
             val sender = try {
                 withContext(Dispatchers.IO) { TrashRequest.create(context, target.map { it.path }) }
@@ -353,7 +379,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     fun confirmDeleteForever() {
         val target = _foreverDocs.value ?: return
         _foreverDocs.value = null
-        viewModelScope.launch {
+        viewModelScope.launch(safe) {
             val result = fileActions.deletePermanently(target)
             val done = result.done
             val failed = result.failures.size
@@ -369,14 +395,14 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Saca las filas del índice (si hay) y muestra [message] aunque no haya ninguna. */
     private fun forgetDeleted(docs: List<Document>, message: String) {
-        viewModelScope.launch {
+        viewModelScope.launch(safe) {
             if (docs.isNotEmpty()) fileActions.forgetDeleted(docs)
             _messages.send(message)
         }
     }
 
     fun opened(doc: Document) {
-        viewModelScope.launch { repo.markOpened(doc.id) }
+        viewModelScope.launch(safe) { repo.markOpened(doc.id) }
     }
 
     suspend fun thumbnail(doc: Document, widthPx: Int): Bitmap? =

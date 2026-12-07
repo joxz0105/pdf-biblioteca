@@ -91,7 +91,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import java.io.File
 
 @Composable
-fun LibraryScreen(onOpenDocument: (Uri) -> Unit, onOpenPicked: (Uri) -> Unit) {
+fun LibraryScreen(onOpenDocument: (Uri) -> Unit, onOpenPicked: (Uri) -> Unit, onEditPages: (String) -> Unit) {
     val vm: LibraryViewModel = viewModel()
     LifecycleResumeEffect(Unit) {
         vm.onResume()
@@ -113,6 +113,7 @@ fun LibraryScreen(onOpenDocument: (Uri) -> Unit, onOpenPicked: (Uri) -> Unit) {
                 onOpenDocument(Uri.fromFile(File(doc.path)))
             },
             onPick = pickFile,
+            onEditPages = onEditPages,
         )
     }
 }
@@ -149,7 +150,7 @@ private fun PermissionRequest(onPick: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun LibraryContent(vm: LibraryViewModel, onOpen: (Document) -> Unit, onPick: () -> Unit) {
+private fun LibraryContent(vm: LibraryViewModel, onOpen: (Document) -> Unit, onPick: () -> Unit, onEditPages: (String) -> Unit) {
     val tab by vm.tab.collectAsStateWithLifecycle()
     val query by vm.query.collectAsStateWithLifecycle()
     val sort by vm.sort.collectAsStateWithLifecycle()
@@ -176,6 +177,8 @@ private fun LibraryContent(vm: LibraryViewModel, onOpen: (Document) -> Unit, onP
     var renameTarget by remember { mutableStateOf<Document?>(null) }
     var pickerMode by remember { mutableStateOf<String?>(null) } // "move" | "copy"
     var showCollections by remember { mutableStateOf(false) }
+    var mergeDocs by remember { mutableStateOf<List<Document>?>(null) }
+    var mergeInitial by remember { mutableStateOf<String?>(null) }
     val foreverDocs by vm.foreverDocs.collectAsStateWithLifecycle()
     val trashSender by vm.trashSender.collectAsStateWithLifecycle()
 
@@ -214,6 +217,19 @@ private fun LibraryContent(vm: LibraryViewModel, onOpen: (Document) -> Unit, onP
         onToggleFavorite = { vm.setFavoriteSelected(!allFavorite) },
         onDelete = vm::deleteSelected,
         onRename = { selectedDocs.singleOrNull()?.let { renameTarget = it } },
+        onEditPages = {
+            selectedDocs.singleOrNull()?.let { doc ->
+                vm.clearSelection()
+                onEditPages(doc.path)
+            }
+        },
+        onMerge = {
+            val picked = vm.selectedInOrder()
+            if (picked.size >= 2) {
+                mergeInitial = null
+                mergeDocs = picked
+            }
+        },
         onMove = { pickerMode = "move" },
         onCopy = { pickerMode = "copy" },
         onDuplicate = vm::duplicate,
@@ -221,6 +237,15 @@ private fun LibraryContent(vm: LibraryViewModel, onOpen: (Document) -> Unit, onP
         onRemoveFromCollection = if (source is LibrarySource.Collection && query.isBlank()) vm::removeSelectedFromCollection else null,
     )
 
+    mergeDocs?.let { picked ->
+        LaunchedEffect(picked) { mergeInitial = vm.mergeName(picked.first()) }
+        MergeDialog(
+            docs = picked,
+            initialName = mergeInitial,
+            onMerge = vm::merge,
+            onDismiss = { mergeDocs = null },
+        )
+    }
     renameTarget?.let { doc ->
         RenameDialog(doc = doc, rename = vm::rename, onDismiss = { renameTarget = null })
     }

@@ -117,10 +117,13 @@ import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 @Composable
-fun ViewerScreen(uri: Uri, onBack: () -> Unit) {
+fun ViewerScreen(uri: Uri, fresh: Boolean, onOpened: () -> Unit, onBack: () -> Unit, onEditPages: (String) -> Unit) {
     val app = LocalContext.current.applicationContext as Application
     val vm: ViewerViewModel = viewModel { ViewerViewModel(app) }
-    LaunchedEffect(uri) { vm.open(uri) }
+    LaunchedEffect(uri, fresh) {
+        vm.open(uri, fresh)
+        if (fresh) onOpened()
+    }
     val back = {
         vm.close()
         onBack()
@@ -134,7 +137,7 @@ fun ViewerScreen(uri: Uri, onBack: () -> Unit) {
             CircularProgressIndicator()
         }
         is ViewerState.Error -> ErrorView(s.error, back)
-        is ViewerState.Ready -> PdfPages(vm, s, search, back)
+        is ViewerState.Ready -> PdfPages(vm, s, search, back, onEditPages)
     }
 }
 
@@ -152,7 +155,13 @@ private fun ErrorView(error: OpenError, onBack: () -> Unit) {
 }
 
 @Composable
-private fun PdfPages(vm: ViewerViewModel, ready: ViewerState.Ready, search: SearchState?, onBack: () -> Unit) {
+private fun PdfPages(
+    vm: ViewerViewModel,
+    ready: ViewerState.Ready,
+    search: SearchState?,
+    onBack: () -> Unit,
+    onEditPages: (String) -> Unit,
+) {
     val session = ready.session
     val listState = rememberSaveable(session, saver = LazyListState.Saver) {
         LazyListState(firstVisibleItemIndex = ready.initialPage)
@@ -346,6 +355,16 @@ private fun PdfPages(vm: ViewerViewModel, ready: ViewerState.Ready, search: Sear
                         }
                     },
                     extraItems = { close ->
+                        vm.currentPath()?.let { path ->
+                            DropdownMenuItem(
+                                text = { Text("Editar páginas") },
+                                onClick = {
+                                    close()
+                                    vm.close()
+                                    onEditPages(path)
+                                },
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text("Copiar texto de esta página") },
                             onClick = {
