@@ -130,7 +130,7 @@ class FileActions(private val app: PdfBibliotecaApp, private val repo: LibraryRe
                         guarded("copiar ${doc.id}") {
                             val f = File(r.path)
                             val now = System.currentTimeMillis()
-                            dao.insert(
+                            dao.insertFresh(
                                 Document(
                                     path = r.path, name = f.name, sizeBytes = f.length(), modifiedAt = (f.lastModified() / 1000) * 1000,
                                     addedAt = now, firstSeenAt = now, pageCount = doc.pageCount,
@@ -183,6 +183,68 @@ class FileActions(private val app: PdfBibliotecaApp, private val repo: LibraryRe
         if (all.isNotEmpty()) MediaScannerConnection.scanFile(app, all, null, null)
         if (all.isNotEmpty()) app.notifyFilesChanged(all.toSet())
     }
+
+    /**
+     * Pone [temp] en lugar de [path] con un solo rename, si el archivo sigue como estaba al abrir el editor ([expected]).
+     * Conserva la fila (favorito, colecciones); actualiza tamaño, fecha y páginas. Pase lo que pase, no queda el temporal.
+     * Si la fila no se pudo actualizar no se deshace nada: la ruta no cambió y el próximo sync corrige tamaño y fecha.
+     */
+    suspend fun replaceWith(path: String, temp: File, expected: FileStamp, pageCount: Int): FileError? = locked {
+        try {
+            val file = File(path)
+            when {
+                !file.isFile -> FileError.NotFound
+                FileStamp.of(file) != expected -> FileError.ChangedOutside
+                !temp.renameTo(file) -> FileError.Failed
+                else -> {
+                    guarded("reemplazar $path") {
+                        dao.byPath(path)?.let {
+                            dao.updateAfterEdit(it.id, file.length(), (file.lastModified() / 1000) * 1000, pageCount)
+                        }
+                    }
+                    touched(old = listOf(path), new = emptyList())
+                    null
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Reemplazar falló", e)
+            FileError.Failed
+        } finally {
+            if (temp.exists()) temp.delete()
+        }
+    }
+
+    /** Le da a [temp] el nombre [name] en su misma carpeta y agrega la fila. No pisa un archivo existente. Nunca deja el temporal. */
+    suspend fun addNew(temp: File, name: String, pageCount: Int): FileOpResult = locked {
+        try {
+            val dst = File(temp.parentFile, name)
+            when {
+                dst.exists() -> FileOpResult.Failed(FileError.AlreadyExists)
+                !temp.renameTo(dst) -> FileOpResult.Failed(FileError.Failed)
+                else -> {
+                    guarded("agregar ${dst.path}") {
+                        val now = System.currentTimeMillis()
+                        dao.insertFresh(
+                            Document(
+                                path = dst.path, name = dst.name, sizeBytes = dst.length(),
+                                modifiedAt = (dst.lastModified() / 1000) * 1000,
+                                addedAt = now, firstSeenAt = now, pageCount = pageCount,
+                            )
+                        )
+                    }
+                    touched(old = emptyList(), new = listOf(dst.path))
+                    FileOpResult.Ok(dst.path)
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Crear el PDF falló", e)
+            FileOpResult.Failed(FileError.Failed)
+        } finally {
+            if (temp.exists()) temp.delete()
+        }
+    }
+
+
 
     private companion object {
         const val TAG = "FileActions"

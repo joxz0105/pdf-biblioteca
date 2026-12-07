@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -143,5 +144,33 @@ class DocumentDaoTest {
         assertEquals(setOf("/s/b.pdf", "/s/c.pdf"), dao.all().map { it.path }.toSet())
         dao.deleteByIdAndPath(b.id, "/s/b.pdf")
         assertEquals(listOf("/s/c.pdf"), dao.all().map { it.path })
+    }
+
+    @Test fun updateAfterEdit_ajustaPaginaYConservaLaFila() = runBlocking {
+        insert(doc("a.pdf"))
+        val a = dao.byPath("/s/a.pdf")!!
+        dao.setLastPage(a.id, 9)
+        dao.setFavorite(listOf(a.id), true)
+        dao.updateAfterEdit(a.id, sizeBytes = 50, modifiedAt = 2000, pageCount = 4)
+        val b = dao.byPath("/s/a.pdf")!!
+        assertEquals(a.id, b.id)
+        assertEquals(3, b.lastPage)
+        assertEquals(4, b.pageCount)
+        assertEquals(50L, b.sizeBytes)
+        assertEquals(2000L, b.modifiedAt)
+        assertTrue(b.favorite)
+    }
+
+    @Test fun insertFresh_reemplazaLaFilaViejaDeEsaRuta() = runBlocking {
+        insert(doc("a.pdf"))
+        val old = dao.byPath("/s/a.pdf")!!
+        dao.setFavorite(listOf(old.id), true)
+        val id = dao.insertFresh(doc("a.pdf", size = 99))
+        val now = dao.byPath("/s/a.pdf")!!
+        assertEquals(id, now.id)
+        assertTrue(now.id != old.id)
+        assertFalse(now.favorite)
+        assertEquals(99L, now.sizeBytes)
+        assertEquals(1, dao.all().size)
     }
 }

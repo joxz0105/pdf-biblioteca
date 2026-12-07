@@ -7,6 +7,7 @@ import app.pdfbiblioteca.library.LibraryPrefs
 import app.pdfbiblioteca.library.LibraryRepository
 import app.pdfbiblioteca.library.MediaStoreScanner
 import app.pdfbiblioteca.library.ThumbnailStore
+import app.pdfbiblioteca.pages.PageJobs
 import app.pdfbiblioteca.viewer.PdfText
 import app.pdfbiblioteca.viewer.ViewerPrefs
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
@@ -43,4 +44,5 @@ class PdfBibliotecaApp : Application() {
     internal fun notifyFilesChanged(paths: Set<String>) { _fileEvents.tryEmit(paths) }
 
     val fileActions: FileActions by lazy { FileActions(this, library) }
+    val pageJobs: PageJobs by lazy { PageJobs(this) }
 }

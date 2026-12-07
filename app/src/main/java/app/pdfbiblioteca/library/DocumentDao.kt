@@ -97,4 +97,21 @@ abstract class DocumentDao {
 
     @Query("UPDATE documents SET pageCount = :count WHERE id = :id")
     abstract suspend fun setPageCount(id: Long, count: Int)
+
+    /** Después de reemplazar el archivo por una versión editada: datos nuevos, misma fila; la página recordada no pasa del final. */
+    @Query(
+        "UPDATE documents SET sizeBytes = :sizeBytes, modifiedAt = :modifiedAt, pageCount = :pageCount, " +
+            "lastPage = MIN(lastPage, :pageCount - 1) WHERE id = :id"
+    )
+    abstract suspend fun updateAfterEdit(id: Long, sizeBytes: Long, modifiedAt: Long, pageCount: Int)
+
+    @Query("DELETE FROM documents WHERE path = :path")
+    protected abstract suspend fun deleteAtPath(path: String)
+
+    /** Inserta un archivo recién creado. Una fila vieja en esa ruta (de un archivo que ya no existe) se descarta. */
+    @Transaction
+    open suspend fun insertFresh(doc: Document): Long {
+        deleteAtPath(doc.path)
+        return insert(doc)
+    }
 }

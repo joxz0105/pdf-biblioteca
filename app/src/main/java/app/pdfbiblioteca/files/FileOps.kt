@@ -11,6 +11,7 @@ enum class FileError(val message: String) {
     NotFound("El archivo ya no existe."),
     FolderNotFound("La carpeta de destino no existe."),
     NoSpace("No hay espacio suficiente."),
+    ChangedOutside("El archivo cambió mientras lo editabas. Vuelve a abrirlo e inténtalo otra vez."),
     Failed("No se pudo completar la operación."),
     IndexNotUpdated("El archivo se cambió, pero la biblioteca no se pudo actualizar. Ábrelo desde su nueva ubicación."),
 }
@@ -96,5 +97,12 @@ object FileOps {
         } finally {
             if (part.exists()) part.delete()
         }
+    }
+}
+
+/** Tamaño y fecha de un archivo, para saber si alguien lo cambió entre abrirlo y guardarlo. */
+data class FileStamp(val length: Long, val lastModified: Long) {
+    companion object {
+        fun of(f: File) = FileStamp(f.length(), f.lastModified())
     }
 }
