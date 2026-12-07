@@ -42,6 +42,8 @@ class PdfSession private constructor(
     private val defaultPageSize: PageSize,
 ) : Closeable {
 
+    val id: Int = nextId.incrementAndGet()
+
     private val dispatcher = executor.asCoroutineDispatcher()
     val pageCount: Int = renderer.pageCount
     private val sizes = arrayOfNulls<PageSize>(pageCount).also { it[0] = defaultPageSize }
@@ -73,6 +75,8 @@ class PdfSession private constructor(
     }
 
     companion object {
+        private val nextId = java.util.concurrent.atomic.AtomicInteger()
+
         suspend fun open(context: Context, uri: Uri): OpenResult = withContext(Dispatchers.IO) {
             val fd = try {
                 context.contentResolver.openFileDescriptor(uri, "r")

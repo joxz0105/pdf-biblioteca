@@ -29,6 +29,17 @@ class SizedLruCache<K : Any, V : Any>(
         }
     }
 
+    @Synchronized fun removeIf(predicate: (K) -> Boolean) {
+        val it = map.entries.iterator()
+        while (it.hasNext()) {
+            val e = it.next()
+            if (predicate(e.key)) {
+                size -= sizeOf(e.value)
+                it.remove()
+            }
+        }
+    }
+
     @Synchronized fun clear() {
         map.clear()
         size = 0

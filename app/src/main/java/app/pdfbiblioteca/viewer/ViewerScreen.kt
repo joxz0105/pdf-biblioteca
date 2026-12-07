@@ -150,7 +150,7 @@ private fun PdfPages(vm: ViewerViewModel, session: PdfSession) {
                 .distinctUntilChanged()
                 .collectLatest { (first, last) ->
                     for (i in RenderMath.prefetchRange(first, last, session.pageCount)) {
-                        if (i < first || i > last) vm.pageBitmap(i, viewportWidthPx)
+                        if (i < first || i > last) vm.pageBitmap(session, i, viewportWidthPx)
                     }
                 }
         }
@@ -225,10 +225,10 @@ private fun PdfPages(vm: ViewerViewModel, session: PdfSession) {
 @Composable
 private fun PageItem(vm: ViewerViewModel, session: PdfSession, index: Int, renderWidth: Int, viewportWidthPx: Int) {
     var bitmap by remember(session, index) {
-        mutableStateOf(vm.cachedBitmap(index, renderWidth) ?: vm.cachedBitmap(index, viewportWidthPx))
+        mutableStateOf(vm.cachedBitmap(session, index, renderWidth) ?: vm.cachedBitmap(session, index, viewportWidthPx))
     }
     LaunchedEffect(session, index, renderWidth) {
-        vm.pageBitmap(index, renderWidth)?.let { bitmap = it }
+        vm.pageBitmap(session, index, renderWidth)?.let { bitmap = it }
     }
     val bmp = bitmap
     val aspect = if (bmp != null) {

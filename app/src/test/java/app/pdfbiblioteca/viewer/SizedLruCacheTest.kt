@@ -47,4 +47,16 @@ class SizedLruCacheTest {
         assertEquals(0L, c.size)
         assertNull(c.get("b"))
     }
+
+    @Test fun removeIf_quitaSoloLasClavesQueCumplenYAjustaElTamano() {
+        val cache = SizedLruCache<Int, String>(100) { it.length.toLong() }
+        cache.put(1, "aa")
+        cache.put(2, "bbb")
+        cache.put(3, "c")
+        cache.removeIf { it % 2 == 1 }
+        assertEquals(null, cache.get(1))
+        assertEquals("bbb", cache.get(2))
+        assertEquals(null, cache.get(3))
+        assertEquals(3L, cache.size)
+    }
 }

@@ -5,38 +5,69 @@ import android.content.ComponentCallbacks2
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import app.pdfbiblioteca.PdfBibliotecaApp
+import app.pdfbiblioteca.library.Formatters
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.Closeable
 
 sealed interface ViewerState {
     data object Idle : ViewerState
     data object Loading : ViewerState
-    data class Ready(val session: PdfSession) : ViewerState
+    data class Ready(val session: PdfSession, val title: String, val initialPage: Int) : ViewerState
     data class Error(val error: OpenError) : ViewerState
 }
 
-private data class PageKey(val index: Int, val widthPx: Int)
+private data class PageKey(val sessionId: Int, val index: Int, val widthPx: Int)
+
+/** Un documento abierto, o estacionado para volver a él al instante. Solo se toca desde el hilo principal. */
+private class OpenDoc(
+    val uri: Uri,
+    val session: PdfSession,
+    val title: String,
+    val documentId: Long?,
+    var page: Int,
+) : Closeable {
+    override fun close() = session.close()
+}
+
+private data class DocInfo(val title: String, val documentId: Long?, val lastPage: Int)
 
 class ViewerViewModel(app: Application) : AndroidViewModel(app) {
 
+    private val pdfApp = app as PdfBibliotecaApp
+    private val library = pdfApp.library
+    private val prefs = pdfApp.viewerPrefs
+
     private val _state = MutableStateFlow<ViewerState>(ViewerState.Idle)
     val state: StateFlow<ViewerState> = _state.asStateFlow()
+
+    private val _nightMode = MutableStateFlow(false)
+    val nightMode: StateFlow<Boolean> = _nightMode.asStateFlow()
 
     private val cache = SizedLruCache<PageKey, Bitmap>(Runtime.getRuntime().maxMemory() / 4) {
         it.allocationByteCount.toLong()
     }
 
+    private val parked = ParkingSlot<Uri, OpenDoc>()
+    private var current: OpenDoc? = null
     private var currentUri: Uri? = null
     private var openJob: Job? = null
+    private var saveJob: Job? = null
 
     @Suppress("DEPRECATION")
     private val memoryCallbacks = object : ComponentCallbacks2 {
@@ -50,44 +81,85 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         app.registerComponentCallbacks(memoryCallbacks)
+        viewModelScope.launch { _nightMode.value = withContext(Dispatchers.IO) { prefs.nightMode } }
     }
 
     fun open(uri: Uri) {
         if (uri == currentUri && state.value !is ViewerState.Error) return
-        closeCurrent()
+        // Primero se saca del slot (si estaba), después se estaciona el actual: así se puede alternar entre dos documentos.
+        val reused = parked.take(uri)
+        leaveCurrent()
         currentUri = uri
+        if (reused != null) {
+            current = reused
+            purgeCache()
+            _state.value = ViewerState.Ready(reused.session, reused.title, reused.page)
+            return
+        }
+        purgeCache()
         _state.value = ViewerState.Loading
         openJob = viewModelScope.launch {
-            val result = withContext(NonCancellable) {
-                val r = PdfSession.open(getApplication(), uri)
+            val opened = withContext(NonCancellable) {
+                val pair = coroutineScope {
+                    val session = async { PdfSession.open(getApplication(), uri) }
+                    val info = async { loadInfo(uri) }
+                    session.await() to info.await()
+                }
                 if (!this@launch.isActive || currentUri != uri) {
-                    (r as? OpenResult.Success)?.session?.close()
+                    (pair.first as? OpenResult.Success)?.session?.close()
                     null
                 } else {
-                    r
+                    pair
                 }
             } ?: return@launch
+            val (result, info) = opened
             _state.value = when (result) {
-                is OpenResult.Success -> ViewerState.Ready(result.session)
+                is OpenResult.Success -> {
+                    val page = info.lastPage.coerceIn(0, result.session.pageCount - 1)
+                    current = OpenDoc(uri, result.session, info.title, info.documentId, page)
+                    ViewerState.Ready(result.session, info.title, page)
+                }
                 is OpenResult.Failure -> ViewerState.Error(result.error)
             }
         }
     }
 
+    /** Vuelve a la biblioteca. El documento queda estacionado para reabrirlo al instante. */
     fun close() {
-        closeCurrent()
+        leaveCurrent()
+        purgeCache()
         _state.value = ViewerState.Idle
     }
 
-    fun cachedBitmap(index: Int, widthPx: Int): Bitmap? = cache.get(PageKey(index, widthPx))
+    /** La UI informa la primera página visible (base 0). Se guarda con un pequeño retraso. */
+    fun onPageChanged(page: Int) {
+        val doc = current ?: return
+        if (doc.page == page) return
+        doc.page = page
+        val id = doc.documentId ?: return
+        saveJob?.cancel()
+        saveJob = viewModelScope.launch {
+            delay(SAVE_DELAY_MS)
+            library.saveLastPage(id, page)
+        }
+    }
 
-    suspend fun pageBitmap(index: Int, widthPx: Int): Bitmap? {
-        val key = PageKey(index, widthPx)
+    fun toggleNightMode() {
+        val value = !_nightMode.value
+        _nightMode.value = value
+        pdfApp.appScope.launch { prefs.nightMode = value }
+    }
+
+    fun cachedBitmap(session: PdfSession, index: Int, widthPx: Int): Bitmap? =
+        cache.get(PageKey(session.id, index, widthPx))
+
+    suspend fun pageBitmap(session: PdfSession, index: Int, widthPx: Int): Bitmap? {
+        val key = PageKey(session.id, index, widthPx)
         cache.get(key)?.let { return it }
-        val session = (state.value as? ViewerState.Ready)?.session ?: return null
+        if (current?.session !== session) return null
         return try {
             val bmp = session.render(index, widthPx)
-            if ((state.value as? ViewerState.Ready)?.session === session) {
+            if (current?.session === session) {
                 cache.put(key, bmp)
                 bmp
             } else {
@@ -100,16 +172,62 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun closeCurrent() {
+    private fun leaveCurrent() {
         openJob?.cancel()
         openJob = null
         currentUri = null
-        (state.value as? ViewerState.Ready)?.session?.close()
-        cache.clear()
+        val doc = current ?: return
+        current = null
+        flushPage(doc)
+        parked.park(doc.uri, doc)
+        // El llamador hace purgeCache() después de fijar `current`, para no borrar los bitmaps del documento reutilizado.
+    }
+
+    /** Guarda ya la página del documento que se deja (sobrevive al cierre del ViewModel). */
+    private fun flushPage(doc: OpenDoc) {
+        saveJob?.cancel()
+        saveJob = null
+        val id = doc.documentId ?: return
+        val page = doc.page
+        pdfApp.appScope.launch { runCatching { library.saveLastPage(id, page) } }
+    }
+
+    /** Quita del caché los bitmaps de sesiones que ya no están ni abiertas ni estacionadas. */
+    private fun purgeCache() {
+        val keep = setOfNotNull(current?.session?.id, parked.peek()?.session?.id)
+        cache.removeIf { it.sessionId !in keep }
+    }
+
+    private suspend fun loadInfo(uri: Uri): DocInfo = withContext(Dispatchers.IO) {
+        val doc = try {
+            library.documentForUri(uri)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+        val title = doc?.let { Formatters.displayName(it.name) } ?: displayNameOf(uri)
+        DocInfo(title, doc?.id, doc?.lastPage ?: 0)
+    }
+
+    private fun displayNameOf(uri: Uri): String {
+        val name = runCatching {
+            getApplication<Application>().contentResolver
+                .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+        }.getOrNull() ?: uri.lastPathSegment ?: "PDF"
+        return Formatters.displayName(name)
     }
 
     override fun onCleared() {
-        closeCurrent()
+        current?.let { flushPage(it); it.close() }
+        current = null
+        parked.clear()
+        cache.clear()
         getApplication<Application>().unregisterComponentCallbacks(memoryCallbacks)
+    }
+
+    private companion object {
+        const val SAVE_DELAY_MS = 600L
     }
 }
