@@ -56,4 +56,20 @@ class LibrarySyncTest {
         val plan = LibrarySync.plan(emptyList(), listOf(scanned("/a/x.pdf"), scanned("/a/x.pdf")), now)
         assertEquals(1, plan.inserts.size)
     }
+
+    @Test fun archivoQueExisteAunqueMediaStoreNoLoListe_seConserva() {
+        val plan = LibrarySync.plan(listOf(doc(1, "/a/movido.pdf")), emptyList(), now, exists = { it == "/a/movido.pdf" })
+        assertTrue(plan.deleteIds.isEmpty())
+    }
+
+    @Test fun listadoPeroInexistente_noSeAgregaYSeBorraSiEstaba() {
+        val plan = LibrarySync.plan(
+            listOf(doc(1, "/a/viejo.pdf")),
+            listOf(scanned("/a/viejo.pdf"), scanned("/a/fantasma.pdf")),
+            now,
+            exists = { false },
+        )
+        assertTrue(plan.inserts.isEmpty())
+        assertEquals(listOf(1L), plan.deleteIds)
+    }
 }

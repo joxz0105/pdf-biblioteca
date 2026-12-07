@@ -40,6 +40,33 @@ abstract class DocumentDao {
         if (plan.inserts.isNotEmpty()) insertAll(plan.inserts)
     }
 
+    @Query("SELECT * FROM documents WHERE favorite = 1 ORDER BY name COLLATE NOCASE ASC")
+    abstract fun favorites(): Flow<List<Document>>
+
+    @Query("UPDATE documents SET favorite = :value WHERE id IN (:ids)")
+    abstract suspend fun setFavorite(ids: List<Long>, value: Boolean)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    abstract suspend fun insert(doc: Document): Long
+
+    @Query("DELETE FROM documents WHERE path = :path AND id != :keepId")
+    protected abstract suspend fun deleteOtherAtPath(path: String, keepId: Long)
+
+    @Query("UPDATE documents SET path = :path, name = :name WHERE id = :id")
+    protected abstract suspend fun updatePath(id: Long, path: String, name: String)
+
+    /** Cambia la ruta conservando la fila (página, favorito, colecciones). Una fila vieja en la ruta destino se descarta. */
+    @Transaction
+    open suspend fun movePath(id: Long, path: String, name: String) {
+        deleteOtherAtPath(path, id)
+        updatePath(id, path, name)
+    }
+
+    @Transaction
+    open suspend fun deleteAll(ids: List<Long>) {
+        ids.chunked(500).forEach { deleteByIds(it) }
+    }
+
     @Query("SELECT * FROM documents WHERE lastOpenedAt IS NOT NULL ORDER BY lastOpenedAt DESC LIMIT 100")
     abstract fun recents(): Flow<List<Document>>
 

@@ -60,6 +60,8 @@ android {
         }
     }
     testOptions { unitTests.isIncludeAndroidResources = true }
+    // MigrationTestHelper lee los esquemas de los assets de la app; las pruebas corren sobre debug, y release no los incluye.
+    sourceSets { getByName("debug").assets.srcDir("$projectDir/schemas") }
 }
 
 ksp {
@@ -84,6 +86,7 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)
     testImplementation(libs.androidx.test.core)
+    testImplementation(libs.androidx.room.testing)
 }
 
 tasks.withType<Test>().configureEach {

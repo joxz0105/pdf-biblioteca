@@ -102,6 +102,30 @@ class DocumentDaoTest {
         assertEquals(7, after.lastPage)
     }
 
+    @Test fun favoritos_marcarYListar() = runBlocking {
+        insert(doc("b.pdf"), doc("a.pdf"), doc("c.pdf"))
+        val ids = dao.all().associate { it.name to it.id }
+        dao.setFavorite(listOf(ids.getValue("c.pdf"), ids.getValue("a.pdf")), true)
+        assertEquals(listOf("a.pdf", "c.pdf"), dao.favorites().first().map { it.name })
+        dao.setFavorite(listOf(ids.getValue("a.pdf")), false)
+        assertEquals(listOf("c.pdf"), dao.favorites().first().map { it.name })
+    }
+
+    @Test fun movePath_conservaDatosYReemplazaFilaVieja() = runBlocking {
+        insert(doc("a.pdf"), doc("b.pdf"))
+        val a = dao.byPath("/s/a.pdf")!!
+        dao.setLastPage(a.id, 9)
+        dao.setFavorite(listOf(a.id), true)
+        // Ya había una fila (vieja) en la ruta destino: se reemplaza por la del documento movido.
+        dao.movePath(a.id, "/s/b.pdf", "b.pdf")
+        val all = dao.all()
+        assertEquals(1, all.size)
+        assertEquals(a.id, all.single().id)
+        assertEquals(9, all.single().lastPage)
+        assertTrue(all.single().favorite)
+        assertEquals(listOf("b.pdf"), dao.search(FtsQuery.build("b")!!).first().map { it.name })
+    }
+
     @Test fun setPageCount() = runBlocking {
         insert(doc("a.pdf"))
         val id = dao.all().single().id

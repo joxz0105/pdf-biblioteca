@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -25,6 +26,8 @@ class LibraryRepository(
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private val dao = db.documents()
+    private val collectionsDao = db.collections()
+    internal val documentsDao get() = dao
     private val syncMutex = Mutex()
     private val seenSince: Long = prefs.newTabSeenAt.let { if (it == 0L) Long.MAX_VALUE else it }
 
@@ -33,7 +36,7 @@ class LibraryRepository(
         withContext(Dispatchers.IO) {
             val now = clock()
             val existing = dao.all()
-            val plan = LibrarySync.plan(existing, scanner.scan(), now)
+            val plan = LibrarySync.plan(existing, scanner.scan(), now, exists = { File(it).exists() })
             if (existing.isEmpty() && prefs.newTabSeenAt == 0L) prefs.newTabSeenAt = now
             if (!plan.isEmpty) dao.applySync(plan)
         }
@@ -64,6 +67,24 @@ class LibraryRepository(
 
     fun search(text: String): Flow<List<Document>> =
         FtsQuery.build(text)?.let { dao.search(it) } ?: flowOf(emptyList())
+
+    fun favorites(): Flow<List<Document>> = dao.favorites()
+
+    suspend fun setFavorite(ids: List<Long>, value: Boolean) = dao.setFavorite(ids, value)
+
+    fun collections(): Flow<List<CollectionWithCount>> = collectionsDao.all()
+
+    suspend fun createCollection(name: String): Long = collectionsDao.create(name.trim(), clock())
+
+    suspend fun renameCollection(id: Long, name: String) = collectionsDao.rename(id, name)
+
+    suspend fun deleteCollection(id: Long) = collectionsDao.delete(id)
+
+    suspend fun addToCollection(collectionId: Long, ids: List<Long>) = collectionsDao.add(collectionId, ids)
+
+    suspend fun removeFromCollection(collectionId: Long, ids: List<Long>) = collectionsDao.remove(collectionId, ids)
+
+    fun collectionDocuments(id: Long): Flow<List<Document>> = collectionsDao.documents(id)
 
     suspend fun markOpened(id: Long) = dao.markOpened(id, clock())
 

@@ -16,17 +16,23 @@ data class SyncPlan(
     val isEmpty: Boolean get() = inserts.isEmpty() && updates.isEmpty() && deleteIds.isEmpty()
 }
 
-/** Compara el índice guardado con lo que hay en el dispositivo. La identidad de un documento es su ruta. */
+/**
+ * Compara el índice guardado con lo que hay en el dispositivo. La identidad de un documento es su ruta.
+ * Un documento se borra solo si MediaStore no lo lista y su archivo no existe (cubre la ventana entre
+ * renombrar/mover y el re-escaneo de MediaStore).
+ */
 object LibrarySync {
-    fun plan(existing: List<Document>, scanned: List<ScannedPdf>, now: Long): SyncPlan {
+    fun plan(existing: List<Document>, scanned: List<ScannedPdf>, now: Long, exists: ((String) -> Boolean)? = null): SyncPlan {
         val firstSync = existing.isEmpty()
         val byPath = existing.associateBy { it.path }
         val seen = HashSet<String>(scanned.size * 2)
         val inserts = ArrayList<Document>()
         val updates = ArrayList<Document>()
         for (s in scanned) {
-            if (!seen.add(s.path)) continue
+            if (s.path in seen) continue
             val old = byPath[s.path]
+            if (exists != null && !exists(s.path)) continue
+            seen.add(s.path)
             if (old == null) {
                 inserts += Document(
                     path = s.path,
@@ -45,7 +51,7 @@ object LibrarySync {
                 )
             }
         }
-        val deleteIds = existing.filter { it.path !in seen }.map { it.id }
+        val deleteIds = existing.filter { it.path !in seen && (exists == null || !exists(it.path)) }.map { it.id }
         return SyncPlan(inserts, updates, deleteIds)
     }
 }
