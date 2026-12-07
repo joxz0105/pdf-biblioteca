@@ -195,7 +195,10 @@ class FileActions(private val app: PdfBibliotecaApp, private val repo: LibraryRe
             when {
                 !file.isFile -> FileError.NotFound
                 FileStamp.of(file) != expected -> FileError.ChangedOutside
-                !temp.renameTo(file) -> FileError.Failed
+                !temp.renameTo(file) -> {
+                    Log.w(TAG, "No se pudo renombrar el temporal sobre $path")
+                    FileError.Failed
+                }
                 else -> {
                     guarded("reemplazar $path") {
                         dao.byPath(path)?.let {
@@ -220,7 +223,10 @@ class FileActions(private val app: PdfBibliotecaApp, private val repo: LibraryRe
             val dst = File(temp.parentFile, name)
             when {
                 dst.exists() -> FileOpResult.Failed(FileError.AlreadyExists)
-                !temp.renameTo(dst) -> FileOpResult.Failed(FileError.Failed)
+                !temp.renameTo(dst) -> {
+                    Log.w(TAG, "No se pudo renombrar el temporal a ${dst.path}")
+                    FileOpResult.Failed(FileError.Failed)
+                }
                 else -> {
                     guarded("agregar ${dst.path}") {
                         val now = System.currentTimeMillis()

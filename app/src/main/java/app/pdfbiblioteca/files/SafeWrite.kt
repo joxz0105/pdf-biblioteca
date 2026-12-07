@@ -11,11 +11,12 @@ object SafeWrite {
     /**
      * Escribe con [write] un archivo oculto ".pdfb-N.part" en [dir] y lo sincroniza a disco. Devuelve el temporal:
      * quien llama lo renombra al destino (en la misma carpeta, así el cambio es un solo paso) o lo borra.
-     * Si [write] falla, el temporal se borra y la excepción sigue. [write] puede cerrar el stream (PdfBox lo hace
+     * [onCreated] recibe la ruta antes de abrir el archivo (para registrarla). Si [write] falla, el temporal se borra y la excepción sigue. [write] puede cerrar el stream (PdfBox lo hace
      * al guardar): ese cierre solo vacía el búfer; el archivo se cierra después de sincronizarlo.
      */
-    fun toTemp(dir: File, write: (OutputStream) -> Unit): File {
+    fun toTemp(dir: File, onCreated: (File) -> Unit = {}, write: (OutputStream) -> Unit): File {
         val temp = File(dir, ".pdfb-${System.nanoTime()}.part")
+        onCreated(temp)
         try {
             FileOutputStream(temp).use { file ->
                 val buffered = BufferedOutputStream(file, 64 * 1024)

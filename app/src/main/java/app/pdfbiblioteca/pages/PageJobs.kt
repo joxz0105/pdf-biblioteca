@@ -33,7 +33,11 @@ class PageJobs(private val app: PdfBibliotecaApp) {
         val dir = src.parentFile ?: return@job failed(FileError.NotFound)
         if (!src.isFile) return@job failed(FileError.NotFound)
         val temp = writeTemp(dir, src.length()) { PdfPages.writeEdited(src, originalCount, pages, it, tempDir()) }
-        app.fileActions.replaceWith(path, temp, stamp, pages.size)?.let { failed(it) } ?: JobResult.Ok(path)
+        try {
+            app.fileActions.replaceWith(path, temp, stamp, pages.size)?.let { failed(it) } ?: JobResult.Ok(path)
+        } finally {
+            app.pendingTemps.remove(temp)
+        }
     }
 
     /** Guarda [pages] de [path] como un PDF nuevo llamado [name] en la misma carpeta ("Guardar como nuevo" y "Extraer"). */
@@ -67,9 +71,13 @@ class PageJobs(private val app: PdfBibliotecaApp) {
     }
 
     private suspend fun commitNew(temp: File, name: String, pageCount: Int): JobResult =
-        when (val r = app.fileActions.addNew(temp, name, pageCount)) {
-            is FileOpResult.Ok -> JobResult.Ok(r.path)
-            is FileOpResult.Failed -> failed(r.error)
+        try {
+            when (val r = app.fileActions.addNew(temp, name, pageCount)) {
+                is FileOpResult.Ok -> JobResult.Ok(r.path)
+                is FileOpResult.Failed -> failed(r.error)
+            }
+        } finally {
+            app.pendingTemps.remove(temp)
         }
 
     private class NoSpaceLeft : Exception()
@@ -78,9 +86,9 @@ class PageJobs(private val app: PdfBibliotecaApp) {
     private fun writeTemp(dir: File, estimate: Long, write: (OutputStream) -> Unit): File {
         if (dir.usableSpace < estimate + SPACE_MARGIN) throw NoSpaceLeft()
         return try {
-            SafeWrite.toTemp(dir, write)
+            SafeWrite.toTemp(dir, app.pendingTemps::add, write)
         } catch (e: IOException) {
-            if (dir.usableSpace < SPACE_MARGIN) throw NoSpaceLeft() else throw e
+            if (dir.usableSpace < estimate + SPACE_MARGIN) throw NoSpaceLeft() else throw e
         }
     }
 

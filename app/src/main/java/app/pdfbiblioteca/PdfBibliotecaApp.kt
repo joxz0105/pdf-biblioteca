@@ -2,6 +2,7 @@ package app.pdfbiblioteca
 
 import android.app.Application
 import app.pdfbiblioteca.files.FileActions
+import app.pdfbiblioteca.files.PendingTemps
 import app.pdfbiblioteca.library.LibraryDatabase
 import app.pdfbiblioteca.library.LibraryPrefs
 import app.pdfbiblioteca.library.LibraryRepository
@@ -24,6 +25,7 @@ class PdfBibliotecaApp : Application() {
         super.onCreate()
         PDFBoxResourceLoader.init(applicationContext)
         // Restos de un proceso que murió con un PDF abierto.
+        appScope.launch { runCatching { pendingTemps.cleanUp() } }
         appScope.launch { runCatching { PdfText.tempDir(applicationContext).listFiles()?.forEach { it.deleteRecursively() } } }
     }
 
@@ -44,5 +46,6 @@ class PdfBibliotecaApp : Application() {
     internal fun notifyFilesChanged(paths: Set<String>) { _fileEvents.tryEmit(paths) }
 
     val fileActions: FileActions by lazy { FileActions(this, library) }
+    val pendingTemps: PendingTemps by lazy { PendingTemps(this) }
     val pageJobs: PageJobs by lazy { PageJobs(this) }
 }
