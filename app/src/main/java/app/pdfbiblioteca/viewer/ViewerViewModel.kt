@@ -132,8 +132,8 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** La UI informa la primera página visible (base 0). Se guarda con un pequeño retraso. */
-    fun onPageChanged(page: Int) {
-        val doc = current ?: return
+    fun onPageChanged(session: PdfSession, page: Int) {
+        val doc = current?.takeIf { it.session === session } ?: return
         if (doc.page == page) return
         doc.page = page
         val id = doc.documentId ?: return

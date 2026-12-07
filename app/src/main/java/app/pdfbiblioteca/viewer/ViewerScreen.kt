@@ -22,10 +22,27 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -33,40 +50,18 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.ColorMatrix
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextOverflow
-import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.systemBars
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -74,14 +69,19 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -90,12 +90,17 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 @Composable
 fun ViewerScreen(uri: Uri, onBack: () -> Unit) {
@@ -141,9 +146,17 @@ private fun PdfPages(vm: ViewerViewModel, ready: ViewerState.Ready, onBack: () -
     var barsVisible by rememberSaveable(session) { mutableStateOf(true) }
     var showGoTo by remember(session) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(session) {
-        snapshotFlow { listState.firstVisibleItemIndex }.distinctUntilChanged().collect { vm.onPageChanged(it) }
+    val count = session.pageCount
+    val currentPage by remember(session) {
+        derivedStateOf {
+            if (!listState.canScrollForward && count > 0) count - 1 else listState.firstVisibleItemIndex
+        }
     }
+    LaunchedEffect(session) {
+        snapshotFlow { currentPage }.distinctUntilChanged().collect { vm.onPageChanged(session, it) }
+    }
+    // Plain flag (not state): false when the gesture moved, lasted long or used several fingers, so it is not a tap.
+    val tap = remember(session) { booleanArrayOf(true) }
     var scale by remember(session) { mutableFloatStateOf(1f) }
     var offsetX by remember(session) { mutableFloatStateOf(0f) }
     var committedScale by remember(session) { mutableFloatStateOf(1f) }
@@ -202,6 +215,22 @@ private fun PdfPages(vm: ViewerViewModel, ready: ViewerState.Ready, onBack: () -
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
+                .pointerInput(session) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        tap[0] = true
+                        val slop = viewConfiguration.touchSlop
+                        val timeout = viewConfiguration.longPressTimeoutMillis
+                        do {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            if (event.changes.count { it.pressed } > 1) tap[0] = false
+                            for (c in event.changes) {
+                                if (c.uptimeMillis - down.uptimeMillis > timeout) tap[0] = false
+                                if (c.id == down.id && (c.position - down.position).getDistance() > slop) tap[0] = false
+                            }
+                        } while (event.changes.any { it.pressed })
+                    }
+                }
                 .pointerInput(session, viewportWidthPx) {
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -227,7 +256,7 @@ private fun PdfPages(vm: ViewerViewModel, ready: ViewerState.Ready, onBack: () -
                 }
                 .pointerInput(session, viewportWidthPx) {
                     detectTapGestures(
-                        onTap = { barsVisible = !barsVisible },
+                        onTap = { if (tap[0]) barsVisible = !barsVisible },
                         onDoubleTap = { pos ->
                             val target = if (scale > 1f) 1f else 2.5f
                             committedScale = RenderMath.clampScale(target)
@@ -252,9 +281,6 @@ private fun PdfPages(vm: ViewerViewModel, ready: ViewerState.Ready, onBack: () -
                 PageItem(vm, session, index, renderWidth, viewportWidthPx, night)
             }
         }
-
-        val currentPage by remember(session) { derivedStateOf { listState.firstVisibleItemIndex } }
-        val count = session.pageCount
 
         if (!barsVisible) {
             Text(
@@ -297,7 +323,9 @@ private fun PdfPages(vm: ViewerViewModel, ready: ViewerState.Ready, onBack: () -
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Row(
-                    Modifier.navigationBarsPadding().padding(horizontal = 16.dp).heightIn(min = 48.dp),
+                    Modifier
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+                        .padding(horizontal = 16.dp).heightIn(min = 48.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text("${currentPage + 1} / $count", style = MaterialTheme.typography.labelLarge)
@@ -348,7 +376,9 @@ private fun ViewerTopBar(
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
-            Modifier.statusBarsPadding().heightIn(min = 56.dp),
+            Modifier
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                .heightIn(min = 56.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = onBack) {
@@ -397,12 +427,15 @@ private fun ViewerTopBar(
 @Composable
 private fun GoToPageDialog(count: Int, onDismiss: () -> Unit, onGo: (Int) -> Unit) {
     var text by remember { mutableStateOf("") }
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focusRequester.requestFocus() }
     val number = text.toIntOrNull()?.takeIf { it in 1..count }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Ir a página") },
         text = {
             OutlinedTextField(
+                modifier = Modifier.focusRequester(focusRequester),
                 value = text,
                 onValueChange = { text = it.filter(Char::isDigit) },
                 singleLine = true,
