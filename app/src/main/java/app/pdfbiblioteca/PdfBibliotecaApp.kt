@@ -1,6 +1,7 @@
 package app.pdfbiblioteca
 
 import android.app.Application
+import app.pdfbiblioteca.files.FileActions
 import app.pdfbiblioteca.library.LibraryDatabase
 import app.pdfbiblioteca.library.LibraryPrefs
 import app.pdfbiblioteca.library.LibraryRepository
@@ -12,6 +13,9 @@ import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
 
 class PdfBibliotecaApp : Application() {
@@ -32,4 +36,11 @@ class PdfBibliotecaApp : Application() {
     val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     val viewerPrefs: ViewerPrefs by lazy { ViewerPrefs(this) }
+
+    private val _fileEvents = MutableSharedFlow<Set<String>>(extraBufferCapacity = 16)
+    /** Rutas (viejas) de archivos que la app renombró, movió o borró. El visor suelta lo que tenga abierto de ellas. */
+    val fileEvents: SharedFlow<Set<String>> = _fileEvents.asSharedFlow()
+    internal fun notifyFilesChanged(paths: Set<String>) { _fileEvents.tryEmit(paths) }
+
+    val fileActions: FileActions by lazy { FileActions(this, library) }
 }
