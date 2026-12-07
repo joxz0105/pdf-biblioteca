@@ -4,7 +4,6 @@ import android.content.ContentUris
 import android.content.Context
 import android.content.IntentSender
 import android.provider.MediaStore
-import java.io.File
 
 /** Borrado con la papelera de Android: el sistema pide confirmación y el archivo se puede recuperar por un tiempo. */
 object TrashRequest {
@@ -28,7 +27,4 @@ object TrashRequest {
         // Si el sistema rechaza la solicitud (p. ej. un tipo de archivo que no acepta), se usa el borrado definitivo.
         return runCatching { MediaStore.createTrashRequest(context.contentResolver, uris, true).intentSender }.getOrNull()
     }
-
-    /** Borrado definitivo (sin papelera). Devuelve las rutas que sí se borraron. Bloqueante. */
-    fun deletePermanently(paths: List<String>): List<String> = paths.filter { File(it).delete() || !File(it).exists() }
 }

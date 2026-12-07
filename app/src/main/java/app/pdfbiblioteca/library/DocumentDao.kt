@@ -62,6 +62,10 @@ abstract class DocumentDao {
         updatePath(id, path, name)
     }
 
+    /** Borra la fila solo si sigue en esa ruta (si el documento se movió mientras tanto, no se toca). */
+    @Query("DELETE FROM documents WHERE id = :id AND path = :path")
+    abstract suspend fun deleteByIdAndPath(id: Long, path: String)
+
     @Transaction
     open suspend fun deleteAll(ids: List<Long>) {
         ids.chunked(500).forEach { deleteByIds(it) }

@@ -38,6 +38,7 @@ fun RenameDialog(doc: Document, rename: suspend (Document, String) -> app.pdfbib
     val initial = Formatters.displayName(doc.name)
     var value by remember { mutableStateOf(TextFieldValue(initial, TextRange(0, initial.length))) }
     var error by remember { mutableStateOf<String?>(null) }
+    val invalid = value.text.isNotBlank() && FileNames.sanitize(value.text) == null
     var working by remember { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
     AlertDialog(
@@ -50,14 +51,18 @@ fun RenameDialog(doc: Document, rename: suspend (Document, String) -> app.pdfbib
                 onValueChange = { value = it; error = null },
                 modifier = Modifier.fillMaxWidth().focusRequester(focus),
                 singleLine = true,
-                isError = error != null,
-                supportingText = error?.let { msg -> { Text(msg) } },
+                isError = error != null || invalid,
+                supportingText = (error ?: if (invalid) "El nombre no es válido." else null)?.let { msg -> { Text(msg) } },
             )
         },
         confirmButton = {
             TextButton(
                 enabled = !working && FileNames.sanitize(value.text) != null,
                 onClick = {
+                    if (value.text.trim() == initial) {
+                        onDismiss()
+                        return@TextButton
+                    }
                     working = true
                     scope.launch {
                         val failure = rename(doc, value.text)
@@ -97,6 +102,7 @@ fun AddToCollectionDialog(
     var selected by remember { mutableStateOf<Long?>(null) }
     var creating by remember { mutableStateOf(collections.isEmpty()) }
     var newName by remember { mutableStateOf("") }
+    val nameError = if (creating && newName.isNotBlank()) collectionNameError(newName, collections) else null
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Agregar a colección") },
@@ -130,13 +136,15 @@ fun AddToCollectionDialog(
                         modifier = Modifier.fillMaxWidth().padding(start = 12.dp).focusRequester(focus),
                         singleLine = true,
                         placeholder = { Text("Nombre") },
+                        isError = nameError != null,
+                        supportingText = nameError?.let { msg -> { Text(msg) } },
                     )
                 }
             }
         },
         confirmButton = {
             TextButton(
-                enabled = if (creating) newName.isNotBlank() else selected != null,
+                enabled = if (creating) newName.isNotBlank() && nameError == null else selected != null,
                 onClick = {
                     if (creating) onCreate(newName) else selected?.let(onAdd)
                     onDismiss()

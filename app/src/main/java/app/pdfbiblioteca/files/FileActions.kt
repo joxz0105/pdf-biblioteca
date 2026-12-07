@@ -32,29 +32,41 @@ class FileActions(private val app: PdfBibliotecaApp, private val repo: LibraryRe
     private suspend fun <T> locked(block: suspend () -> T): T =
         repo.withIndexLock { withContext(NonCancellable + Dispatchers.IO) { block() } }
 
-    private suspend fun guarded(what: String, block: suspend () -> Unit) {
+    /** true si el bloque terminó bien; false (tras registrar el fallo) si lanzó una excepción. */
+    private suspend fun guarded(what: String, block: suspend () -> Unit): Boolean =
         try {
             block()
+            true
         } catch (e: Exception) {
-            Log.w(TAG, "No se pudo actualizar el índice ($what); el archivo ya cambió en disco", e)
+            Log.w(TAG, "No se pudo actualizar el índice ($what)", e)
+            false
         }
-    }
 
     suspend fun rename(doc: Document, input: String): FileError? {
         val name = FileNames.sanitize(input) ?: return FileError.InvalidName
         return locked {
-            when (val r = FileOps.rename(doc.path, name)) {
-                is FileOpResult.Failed -> r.error
-                is FileOpResult.Ok -> {
-                    if (r.path != doc.path) {
+            try {
+                when (val r = FileOps.rename(doc.path, name)) {
+                    is FileOpResult.Failed -> r.error
+                    is FileOpResult.Ok -> {
+                        if (r.path == doc.path) return@locked null
                         try {
-                            guarded("renombrar ${doc.id}") { dao.movePath(doc.id, r.path, name) }
+                            val indexed = guarded("renombrar ${doc.id}") { dao.movePath(doc.id, r.path, name) }
+                            if (!indexed) {
+                                // Sin índice actualizado el próximo sync borraría la fila (página, favorito, colecciones): se deshace en disco.
+                                runCatching { FileOps.rename(r.path, File(doc.path).name) }
+                                FileError.Failed
+                            } else {
+                                null
+                            }
                         } finally {
                             touched(old = listOf(doc.path), new = listOf(r.path))
                         }
                     }
-                    null
                 }
+            } catch (e: Exception) {
+                Log.w(TAG, "Renombrar falló", e)
+                FileError.Failed
             }
         }
     }
@@ -65,13 +77,31 @@ class FileActions(private val app: PdfBibliotecaApp, private val repo: LibraryRe
         val new = ArrayList<String>()
         try {
             for (doc in docs) {
-                when (val r = FileOps.move(doc.path, dir)) {
-                    is FileOpResult.Failed -> failures += doc to r.error
-                    is FileOpResult.Ok -> if (r.path != doc.path) {
-                        old += doc.path
-                        new += r.path
-                        guarded("mover ${doc.id}") { dao.movePath(doc.id, r.path, File(r.path).name) }
+                try {
+                    when (val r = FileOps.move(doc.path, dir)) {
+                        is FileOpResult.Failed -> failures += doc to r.error
+                        is FileOpResult.Ok -> if (r.path != doc.path) {
+                            val indexed = guarded("mover ${doc.id}") { dao.movePath(doc.id, r.path, File(r.path).name) }
+                            if (indexed) {
+                                old += doc.path
+                                new += r.path
+                            } else {
+                                val undone = try {
+                                    FileOps.move(r.path, File(doc.path).parent!!) is FileOpResult.Ok
+                                } catch (e: Exception) {
+                                    false
+                                }
+                                if (!undone) {
+                                    old += doc.path
+                                    new += r.path
+                                }
+                                failures += doc to FileError.Failed
+                            }
+                        }
                     }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Mover falló", e)
+                    failures += doc to FileError.Failed
                 }
             }
         } finally {
@@ -94,7 +124,7 @@ class FileActions(private val app: PdfBibliotecaApp, private val repo: LibraryRe
                             val now = System.currentTimeMillis()
                             dao.insert(
                                 Document(
-                                    path = r.path, name = f.name, sizeBytes = f.length(), modifiedAt = f.lastModified(),
+                                    path = r.path, name = f.name, sizeBytes = f.length(), modifiedAt = (f.lastModified() / 1000) * 1000,
                                     addedAt = now, firstSeenAt = now, pageCount = doc.pageCount,
                                 )
                             )
@@ -108,19 +138,41 @@ class FileActions(private val app: PdfBibliotecaApp, private val repo: LibraryRe
         BatchResult(docs.size - failures.size, failures)
     }
 
-    /** Después de que el usuario confirmó la papelera (o el borrado definitivo): saca las filas y avisa. */
+    /** Después de que el usuario confirmó la papelera: saca las filas (solo si siguen en su ruta) y avisa. */
     suspend fun forgetDeleted(docs: List<Document>) = locked {
         try {
-            guarded("olvidar ${docs.size} documentos") { dao.deleteAll(docs.map { it.id }) }
+            guarded("olvidar ${docs.size} documentos") { docs.forEach { dao.deleteByIdAndPath(it.id, it.path) } }
         } finally {
             touched(old = docs.map { it.path }, new = emptyList())
         }
     }
 
+    /** Borrado definitivo (sin papelera) bajo el candado del índice. Un archivo que ya faltaba cuenta como borrado solo si su fila sigue en esa ruta. */
+    suspend fun deletePermanently(docs: List<Document>): BatchResult = locked {
+        val failures = ArrayList<Pair<Document, FileError>>()
+        val gone = ArrayList<Document>()
+        try {
+            for (doc in docs) {
+                try {
+                    val file = File(doc.path)
+                    val deleted = file.delete() || (!file.exists() && dao.byPath(doc.path)?.id == doc.id)
+                    if (deleted) gone += doc else failures += doc to FileError.Failed
+                } catch (e: Exception) {
+                    Log.w(TAG, "Borrar falló", e)
+                    failures += doc to FileError.Failed
+                }
+            }
+            if (gone.isNotEmpty()) guarded("olvidar ${gone.size} documentos") { gone.forEach { dao.deleteByIdAndPath(it.id, it.path) } }
+        } finally {
+            touched(old = gone.map { it.path }, new = emptyList())
+        }
+        BatchResult(gone.size, failures)
+    }
+
     private fun touched(old: List<String>, new: List<String>) {
         val all = (old + new).toTypedArray()
         if (all.isNotEmpty()) MediaScannerConnection.scanFile(app, all, null, null)
-        if (old.isNotEmpty()) app.notifyFilesChanged(old.toSet())
+        if (all.isNotEmpty()) app.notifyFilesChanged(all.toSet())
     }
 
     private companion object {

@@ -132,4 +132,16 @@ class DocumentDaoTest {
         dao.setPageCount(id, 12)
         assertEquals(12, dao.all().single().pageCount)
     }
+
+    @Test fun deleteByIdAndPath_soloBorraSiLaRutaSigueIgual() = runBlocking {
+        insert(doc("a.pdf"), doc("b.pdf"))
+        val a = dao.byPath("/s/a.pdf")!!
+        val b = dao.byPath("/s/b.pdf")!!
+        // El documento se movió: la fila de a ya está en otra ruta, así que el borrado con la ruta vieja no la toca.
+        dao.movePath(a.id, "/s/c.pdf", "c.pdf")
+        dao.deleteByIdAndPath(a.id, "/s/a.pdf")
+        assertEquals(setOf("/s/b.pdf", "/s/c.pdf"), dao.all().map { it.path }.toSet())
+        dao.deleteByIdAndPath(b.id, "/s/b.pdf")
+        assertEquals(listOf("/s/c.pdf"), dao.all().map { it.path })
+    }
 }

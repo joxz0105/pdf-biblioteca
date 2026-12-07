@@ -231,6 +231,7 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
         val path = currentPath() ?: return null
         return withContext(Dispatchers.IO) {
             val f = java.io.File(path)
+            if (!f.isFile) return@withContext null
             FileDetails(f.parent ?: "", path, f.length(), f.lastModified(), pages)
         }
     }

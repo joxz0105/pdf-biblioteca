@@ -375,10 +375,13 @@ private fun PdfPages(vm: ViewerViewModel, ready: ViewerState.Ready, search: Sear
                                 onClick = {
                                     close()
                                     scope.launch {
-                                        val intent = runCatching {
-                                            withContext(Dispatchers.IO) { ShareIntents.forPaths(context, listOf(path)) }
-                                        }.getOrNull()
-                                        if (intent != null) runCatching { context.startActivity(intent) }
+                                        val shared = runCatching {
+                                            val intent = withContext(Dispatchers.IO) { ShareIntents.forPaths(context, listOf(path)) }
+                                            context.startActivity(intent)
+                                        }
+                                        if (shared.isFailure) {
+                                            Toast.makeText(context, "No se pudo compartir el archivo.", Toast.LENGTH_LONG).show()
+                                        }
                                     }
                                 },
                             )
@@ -583,14 +586,15 @@ private fun SearchBar(
 
 @Composable
 private fun InfoDialog(vm: ViewerViewModel, title: String, pages: Int, onDismiss: () -> Unit) {
-    val details by produceState<FileDetails?>(null, vm, pages) { value = vm.fileDetails(pages) }
+    val loaded by produceState<Pair<Boolean, FileDetails?>>(false to null, vm, pages) { value = true to vm.fileDetails(pages) }
+    val details = loaded.second
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
         text = {
             val d = details
             if (d == null) {
-                CircularProgressIndicator()
+                if (loaded.first) Text("No se pudo leer la información del archivo.") else CircularProgressIndicator()
             } else {
                 val folder = if (d.folder.startsWith(PHONE_ROOT)) "Teléfono" + d.folder.removePrefix(PHONE_ROOT) else d.folder
                 SelectionContainer {

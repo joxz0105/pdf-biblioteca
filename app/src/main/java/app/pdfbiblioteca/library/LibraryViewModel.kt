@@ -302,6 +302,11 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         if (ids.isEmpty() || clean.isEmpty()) return
         clearSelection()
         viewModelScope.launch {
+            val error = collectionNameError(clean, repo.collections().first())
+            if (error != null) {
+                _messages.send(error)
+                return@launch
+            }
             val id = repo.createCollection(clean)
             repo.addToCollection(id, ids)
             _messages.send("Agregado a «$clean»")
@@ -349,16 +354,16 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         val target = _foreverDocs.value ?: return
         _foreverDocs.value = null
         viewModelScope.launch {
-            val deleted = withContext(Dispatchers.IO) { TrashRequest.deletePermanently(target.map { it.path }).toSet() }
-            val gone = target.filter { it.path in deleted }
-            val failed = target.size - gone.size
+            val result = fileActions.deletePermanently(target)
+            val done = result.done
+            val failed = result.failures.size
             val message = when {
-                failed > 0 && gone.isEmpty() -> "No se pudo borrar ($failed con error)"
-                failed > 0 -> "${if (gone.size == 1) "1 borrado" else "${gone.size} borrados"}, $failed con error"
-                gone.size == 1 -> "Borrado"
-                else -> "${gone.size} borrados"
+                failed > 0 && done == 0 -> "No se pudo borrar ($failed con error)"
+                failed > 0 -> "${if (done == 1) "1 borrado" else "$done borrados"}, $failed con error"
+                done == 1 -> "Borrado"
+                else -> "$done borrados"
             }
-            forgetDeleted(gone, message)
+            _messages.send(message)
         }
     }
 

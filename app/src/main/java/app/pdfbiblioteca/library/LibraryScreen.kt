@@ -218,7 +218,7 @@ private fun LibraryContent(vm: LibraryViewModel, onOpen: (Document) -> Unit, onP
         onCopy = { pickerMode = "copy" },
         onDuplicate = vm::duplicate,
         onAddToCollection = { showCollections = true },
-        onRemoveFromCollection = if (source is LibrarySource.Collection) vm::removeSelectedFromCollection else null,
+        onRemoveFromCollection = if (source is LibrarySource.Collection && query.isBlank()) vm::removeSelectedFromCollection else null,
     )
 
     renameTarget?.let { doc ->
@@ -283,6 +283,7 @@ private fun LibraryContent(vm: LibraryViewModel, onOpen: (Document) -> Unit, onP
 
     ModalNavigationDrawer(
         drawerState = drawerState,
+        gesturesEnabled = selection.isEmpty() || drawerState.isOpen,
         drawerContent = {
             LibraryDrawerSheet(
                 source = source,
