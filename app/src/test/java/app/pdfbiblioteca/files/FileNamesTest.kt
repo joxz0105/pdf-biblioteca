@@ -29,6 +29,12 @@ class FileNamesTest {
         assertEquals("Doc (copia 3).pdf", FileNames.copyName("Doc.pdf") { it in taken })
     }
 
+    @Test fun suffixedName_buscaElPrimeroLibre() {
+        val taken = setOf("Doc (editado).pdf")
+        assertEquals("Doc (editado 2).pdf", FileNames.suffixedName("Doc.pdf", "editado") { it in taken })
+        assertEquals("Doc (unido).pdf", FileNames.suffixedName("Doc.PDF", "unido") { false })
+    }
+
     @Test fun sanitize_rechazaNombresDemasiadoLargos() {
         assertNull(FileNames.sanitize("a".repeat(252)))
         assertEquals("a".repeat(251) + ".pdf", FileNames.sanitize("a".repeat(251)))

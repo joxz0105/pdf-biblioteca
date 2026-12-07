@@ -15,11 +15,14 @@ object FileNames {
     }
 
     /** "Doc.pdf" → "Doc (copia).pdf", "Doc (copia 2).pdf", … el primero libre. */
-    fun copyName(name: String, taken: (String) -> Boolean): String {
+    fun copyName(name: String, taken: (String) -> Boolean): String = suffixedName(name, "copia", taken)
+
+    /** "Doc.pdf" + "editado" → "Doc (editado).pdf", "Doc (editado 2).pdf", … el primero libre. */
+    fun suffixedName(name: String, label: String, taken: (String) -> Boolean): String {
         val base = name.removeSuffixIgnoreCase(".pdf")
         var n = 1
         while (true) {
-            val candidate = if (n == 1) "$base (copia).pdf" else "$base (copia $n).pdf"
+            val candidate = if (n == 1) "$base ($label).pdf" else "$base ($label $n).pdf"
             if (!taken(candidate)) return candidate
             n++
         }
