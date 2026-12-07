@@ -30,6 +30,9 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -197,6 +200,8 @@ private fun LibraryContent(vm: LibraryViewModel, onOpen: (Document) -> Unit, onP
 @Composable
 private fun LibraryMenu(sort: SortOrder, onSort: (SortOrder) -> Unit, onPick: () -> Unit) {
     var open by remember { mutableStateOf(false) }
+    var showDefaultHelp by remember { mutableStateOf(false) }
+    if (showDefaultHelp) DefaultAppDialog(onDismiss = { showDefaultHelp = false })
     Box {
         IconButton(onClick = { open = true }) { Icon(Icons.Default.MoreVert, contentDescription = "Más opciones") }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
@@ -215,8 +220,41 @@ private fun LibraryMenu(sort: SortOrder, onSort: (SortOrder) -> Unit, onPick: ()
                 open = false
                 onPick()
             })
+            DropdownMenuItem(text = { Text("Usar como app predeterminada") }, onClick = {
+                open = false
+                showDefaultHelp = true
+            })
         }
     }
+}
+
+@Composable
+private fun DefaultAppDialog(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Abrir PDFs siempre aquí") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(
+                    "Android no deja que una app se ponga sola como predeterminada. " +
+                        "Para que los PDFs se abran siempre con PDF Biblioteca:\n\n" +
+                        "1. Abre un PDF desde Archivos, WhatsApp o el navegador.\n" +
+                        "2. Elige «PDF Biblioteca».\n" +
+                        "3. Toca «Siempre».\n\n" +
+                        "Si los PDFs se abren directamente con otra app, ve a Ajustes › Apps › esa app › " +
+                        "Abrir de forma predeterminada › Borrar preferencias predeterminadas, y repite los pasos.",
+                )
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Entendido") } },
+        dismissButton = {
+            TextButton(onClick = {
+                runCatching { context.startActivity(Intent(Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS)) }
+                onDismiss()
+            }) { Text("Abrir Ajustes de apps") }
+        },
+    )
 }
 
 @Composable
@@ -253,7 +291,9 @@ private fun DocumentRow(doc: Document, now: Long, vm: LibraryViewModel, onClick:
                 listOfNotNull(
                     Formatters.size(doc.sizeBytes),
                     Formatters.date(doc.modifiedAt, now),
-                    doc.pageCount?.let { "$it págs" },
+                    doc.pageCount?.let { count ->
+                        if (doc.lastPage > 0) "Pág. ${doc.lastPage + 1} de $count" else "$count págs"
+                    },
                 ).joinToString(" · "),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
